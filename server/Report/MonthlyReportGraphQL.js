@@ -697,20 +697,22 @@ async function processOrderForDay(order, acc, storeTimezone, brandId) {
   acc[orderDate].refundAmount += refundAmount;
   acc[orderDate][order.cancelled_at ? 'cancelledOrderCount' : 'orderCount']++;
 
-  // Record cancelled-order detail for the daily breakdown.
-  // Bucketed on the order's placed date, matching where the deduction lands.
-  // `amount` is the order's value; `deducted` is what actually came off sales
-  // for it (0 when Shopify holds no refund record, e.g. an unpaid COD cancel).
-  if (order.cancelled_at) {
-    acc[orderDate].cancelledOrders.push({
-      orderId: String(order.id),
-      orderNumber: order.name || `#${order.id}`,
-      placedAt: order.created_at,
-      cancelledAt: order.cancelled_at,
-      amount: Number(totalPrice.toFixed(2)),
-      deducted: Number(refundAmount.toFixed(2))
-    });
-  }
+  // Per-order detail backing the daily breakdown, for every non-test order
+  // counted on this date. These are the exact two terms the day's total sales
+  // is built from, so sum(amount) - sum(refunded) === totalSales for the day.
+  // `amount` is the order value after the tax adjustment above; `refunded` is
+  // what came off sales for it (0 when Shopify holds no refund record, e.g. an
+  // unpaid COD cancellation, which is why a cancelled order can still count).
+  acc[orderDate].orders.push({
+    orderId: String(order.id),
+    orderNumber: order.name || `#${order.id}`,
+    placedAt: order.created_at,
+    cancelledAt: order.cancelled_at || null,
+    // Stored unrounded so sum(amount) - sum(refunded) reconciles exactly with
+    // the day's totalSales; rounding each order first would drift by cents.
+    amount: totalPrice,
+    refunded: refundAmount
+  });
   
   // Track COD and prepaid orders (only count non-cancelled orders)
   if (!order.cancelled_at) {
@@ -995,7 +997,7 @@ export const monthlyFetchTotalSalesGraphQL = async (brandId, startDate, endDate)
         totalTaxes: 0,
         codOrderCount: 0,
         prepaidOrderCount: 0,
-        cancelledOrders: []
+        orders: []
       };
       currentDay.add(1, 'day');
     }
@@ -1075,7 +1077,7 @@ export const monthlyFetchTotalSalesGraphQL = async (brandId, startDate, endDate)
         totalTaxes: totalTaxes.toFixed(2),
         orderCount: day.orderCount,
         cancelledOrderCount: day.cancelledOrderCount,
-        cancelledOrders: day.cancelledOrders || [],
+        orders: day.orders || [],
         codOrderCount: day.codOrderCount || 0,
         prepaidOrderCount: day.prepaidOrderCount || 0,
         currency: storeCurrency

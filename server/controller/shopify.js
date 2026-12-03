@@ -9,7 +9,14 @@ import XLSX from 'xlsx';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ORDERS_QUERY, makeGraphQLRequest, convertGraphQLOrderToRESTFormat, calculateRefundAmount } from '../Report/MonthlyReportGraphQL.js';
+import {
+  ORDERS_QUERY,
+  makeGraphQLRequest,
+  convertGraphQLOrderToRESTFormat,
+  calculateRefundAmount,
+  calculateGrossSalesAndTaxes,
+  getRefundAmountFromGraphQL,
+} from '../Report/MonthlyReportGraphQL.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2059,6 +2066,196 @@ export const getMonthlyReturnedCustomers = async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 }
+
+/**
+ * Live Shopify sales breakdown for one brand + one date.
+ * Calls Shopify GraphQL directly (does not read/write AdMetrics DB).
+ *
+ * POST /api/shopify/sales-breakdown/:brandId
+ * Body: { date: "YYYY-MM-DD" }
+ */
+export const getLiveSalesBreakdown = async (req, res) => {
+  try {
+    const { brandId } = req.params;
+    const date = req.body?.date || req.query?.date;
+
+    if (!brandId || !date) {
+      return res.status(400).json({
+        success: false,
+        error: 'brandId and date (YYYY-MM-DD) are required',
+      });
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid date format. Use YYYY-MM-DD',
+      });
+    }
+
+    const brand = await Brand.findById(brandId);
+    if (!brand) {
+      return res.status(404).json({ success: false, error: 'Brand not found' });
+    }
+
+    const shopName = brand.shopifyAccount?.shopName;
+    const accessToken = brand.shopifyAccount?.shopifyAccessToken;
+    if (!shopName || !accessToken) {
+      return res.status(400).json({
+        success: false,
+        error: 'Shopify is not connected for this brand',
+      });
+    }
+
+    const storeTimezone = 'Asia/Kolkata';
+    const dayStart = moment.tz(date, storeTimezone).startOf('day');
+    const dayEnd = moment.tz(date, storeTimezone).endOf('day');
+    const queryString = `created_at:>='${dayStart.toISOString()}' created_at:<='${dayEnd.toISOString()}'`;
+
+    const cleanShopName = shopName.replace(/^https?:\/\//, '').replace(/\/$/, '');
+
+    let hasNextPage = true;
+    let cursor = null;
+    const seenOrderIds = new Set();
+    const orderBreakdown = [];
+
+    let grossSales = 0;
+    let discountAmount = 0;
+    let totalPrice = 0;
+    let refundAmount = 0;
+    let totalTaxes = 0;
+    let orderCount = 0;
+    let cancelledOrderCount = 0;
+    let skippedTestOrders = 0;
+
+    while (hasNextPage) {
+      const data = await makeGraphQLRequest(cleanShopName, accessToken, ORDERS_QUERY, {
+        first: 50,
+        after: cursor,
+        query: queryString,
+      });
+
+      const edges = data?.orders?.edges || [];
+      if (edges.length === 0) break;
+
+      for (const edge of edges) {
+        const graphQLOrder = edge.node;
+        const orderId = Number.parseInt(graphQLOrder.legacyResourceId, 10);
+
+        if (seenOrderIds.has(orderId)) continue;
+        seenOrderIds.add(orderId);
+
+        if (graphQLOrder.test) {
+          skippedTestOrders++;
+          continue;
+        }
+
+        const order = convertGraphQLOrderToRESTFormat(graphQLOrder);
+        const orderDate = moment.tz(order.created_at, storeTimezone).format('YYYY-MM-DD');
+        if (orderDate !== date) continue;
+
+        const hasRefunds = Array.isArray(order.refunds) && order.refunds.length > 0;
+        const { grossSales: orderGross, totalTaxes: orderTaxes } =
+          calculateGrossSalesAndTaxes(order, hasRefunds);
+        const { refundAmount: orderRefund, refundCount } = calculateRefundAmount(order);
+
+        let orderTotalPrice = Number(order.total_price || 0);
+        if (!order.taxes_included) {
+          orderTotalPrice += orderTaxes;
+        }
+
+        const orderDiscount = Number(order.total_discounts || 0);
+        const orderTotalSales = orderTotalPrice - orderRefund;
+
+        const refundDetails = (order.refunds || []).map((refund) => {
+          const { totalReturn } = getRefundAmountFromGraphQL(refund);
+          const refundSubtotal = (refund.refund_line_items || []).reduce(
+            (sum, item) => sum + Number(item.subtotal || 0),
+            0,
+          );
+          const refundShipping = (refund.refund_shipping_lines || []).reduce(
+            (sum, line) => sum + Number(line.amount || 0) + Number(line.tax || 0),
+            0,
+          );
+          return {
+            refundSubtotal: Number(refundSubtotal.toFixed(2)),
+            refundShipping: Number(refundShipping.toFixed(2)),
+            totalReturn: Number(totalReturn.toFixed(2)),
+            formula: 'refund = refund_line_items.subtotal + refund_shipping (amount + tax)',
+          };
+        });
+
+        grossSales += orderGross;
+        discountAmount += orderDiscount;
+        totalPrice += orderTotalPrice;
+        refundAmount += orderRefund;
+        totalTaxes += orderTaxes;
+
+        if (order.cancelled_at) cancelledOrderCount++;
+        else orderCount++;
+
+        orderBreakdown.push({
+          orderId: String(order.id),
+          orderName: order.name || null,
+          cancelled: Boolean(order.cancelled_at),
+          grossSales: Number(orderGross.toFixed(2)),
+          discountAmount: Number(orderDiscount.toFixed(2)),
+          totalPrice: Number(orderTotalPrice.toFixed(2)),
+          refundAmount: Number(orderRefund.toFixed(2)),
+          refundCount,
+          totalSales: Number(orderTotalSales.toFixed(2)),
+          taxesIncluded: Boolean(order.taxes_included),
+          totalTaxes: Number(orderTaxes.toFixed(2)),
+          refundDetails,
+        });
+      }
+
+      hasNextPage = data.orders.pageInfo?.hasNextPage || false;
+      cursor = data.orders.pageInfo?.endCursor || null;
+      if (hasNextPage) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+
+    const totalSales = totalPrice - refundAmount;
+
+    return res.status(200).json({
+      success: true,
+      source: 'shopify_graphql_live',
+      brandId,
+      date,
+      timezone: storeTimezone,
+      totals: {
+        grossSales: Number(grossSales.toFixed(2)),
+        discountAmount: Number(discountAmount.toFixed(2)),
+        totalPrice: Number(totalPrice.toFixed(2)),
+        refundAmount: Number(refundAmount.toFixed(2)),
+        totalSales: Number(totalSales.toFixed(2)),
+        totalTaxes: Number(totalTaxes.toFixed(2)),
+        orderCount,
+        cancelledOrderCount,
+        skippedTestOrders,
+      },
+      formulas: {
+        grossSales:
+          'Sum of line items: (unitPrice × qty) − item taxes (taxes excluded when order has refunds). Fallback: subtotal_price + total_discounts',
+        discountAmount: 'Sum of order.total_discounts (Shopify totalDiscountsSet)',
+        totalPrice:
+          'Sum of order.total_price; if taxes_included=false, add calculated totalTaxes',
+        refundAmount:
+          'Per refund: refund_line_items.subtotal + refund_shipping_lines(amount + tax). Sum across all refunds on orders created that day',
+        totalSales: 'totalPrice − refundAmount',
+      },
+      orders: orderBreakdown,
+    });
+  } catch (error) {
+    console.error('Error in getLiveSalesBreakdown:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to fetch live sales breakdown',
+    });
+  }
+};
 
 // export const calculateBounceRates = async (
 //   brandId,

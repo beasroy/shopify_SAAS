@@ -70,6 +70,7 @@ export const getMetricsbyID = async (req, res) => {
                             metaRevenue: "$metaRevenue",
                             googleROAS: "$googleROAS",
                             grossROI: "$grossROI",
+                            cancelledOrders: { $ifNull: ["$cancelledOrders", []] },
                         }
                     }
                 }

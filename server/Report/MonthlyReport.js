@@ -566,6 +566,7 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                                     refundAmount: refundAmount,
                                     codOrderCount: Number.parseInt(sale.codOrderCount, 10) || 0,
                                     prepaidOrderCount: Number.parseInt(sale.prepaidOrderCount, 10) || 0,
+                                    cancelledOrders: Array.isArray(sale.cancelledOrders) ? sale.cancelledOrders : [],
                                 }
                             ];
                         })
@@ -579,6 +580,7 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                                 refundAmount: refundAmount,
                                 codOrderCount: 0,
                                 prepaidOrderCount: 0,
+                                cancelledOrders: [],
                             });
                         }
                     });
@@ -650,6 +652,7 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                             refundAmount: 0,
                             codOrderCount: 0,
                             prepaidOrderCount: 0,
+                            cancelledOrders: [],
                         };
                         const entryObj = createMetricsEntry(brandId, date, metrics, shopifyData).toObject();
                         delete entryObj._id;
@@ -733,7 +736,7 @@ const createMetricsEntry = (brandId, date, metrics, shopifyData) => {
     });
 
     const { totalMetaSpend, totalMetaRevenue, googleSpend, googleROAS, googleSales } = metrics;
-    const { totalSales, refundAmount, codOrderCount = 0, prepaidOrderCount = 0 } = shopifyData;
+    const { totalSales, refundAmount, codOrderCount = 0, prepaidOrderCount = 0, cancelledOrders = [] } = shopifyData;
 
     const metaSpend = Number.parseFloat(totalMetaSpend.toFixed(2));
     const metaRevenue = Number.parseFloat(totalMetaRevenue.toFixed(2));
@@ -753,6 +756,7 @@ const createMetricsEntry = (brandId, date, metrics, shopifyData) => {
         googleSales,
         totalSales,
         refundAmount,
+        cancelledOrders: Array.isArray(cancelledOrders) ? cancelledOrders : [],
         codOrderCount: Number.parseInt(codOrderCount, 10) || 0,
         prepaidOrderCount: Number.parseInt(prepaidOrderCount, 10) || 0,
         totalSpend: totalSpend.toFixed(2),
@@ -1081,7 +1085,8 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                 const refundAmount = refundsFromModel.get(sale.date) || 0;
                 shopifyDataMap.set(sale.date, {
                     totalSales: parseFloat(sale.totalSales) || 0,
-                    refundAmount: refundAmount
+                    refundAmount: refundAmount,
+                    cancelledOrders: Array.isArray(sale.cancelledOrders) ? sale.cancelledOrders : []
                 });
             });
 
@@ -1098,6 +1103,7 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                         ...existingMetric.toObject(),
                         totalSales: shopifyData.totalSales,
                         refundAmount: shopifyData.refundAmount,
+                        cancelledOrders: shopifyData.cancelledOrders,
                     };
 
                     // Recalculate ROI metrics based on existing ad spend data
@@ -1122,6 +1128,7 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                             $set: {
                                 totalSales: metric.totalSales,
                                 refundAmount: metric.refundAmount,
+                                cancelledOrders: metric.cancelledOrders,
                                 grossROI: metric.grossROI,
                                 netROI: metric.netROI
                             }

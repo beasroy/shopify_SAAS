@@ -88,6 +88,7 @@ export const ORDERS_QUERY = `
         node {
           id
           legacyResourceId
+          name
           createdAt
           test
           tags
@@ -470,6 +471,7 @@ export function convertGraphQLOrderToRESTFormat(graphQLOrder) {
 
   return {
     id: orderId,
+    name: graphQLOrder.name || null,
     created_at: createdAt,
     test: graphQLOrder.test,
     tags: graphQLOrder.tags,
@@ -694,6 +696,21 @@ async function processOrderForDay(order, acc, storeTimezone, brandId) {
   acc[orderDate].totalPrice += totalPrice;
   acc[orderDate].refundAmount += refundAmount;
   acc[orderDate][order.cancelled_at ? 'cancelledOrderCount' : 'orderCount']++;
+
+  // Record cancelled-order detail for the daily breakdown.
+  // Bucketed on the order's placed date, matching where the deduction lands.
+  // `amount` is the order's value; `deducted` is what actually came off sales
+  // for it (0 when Shopify holds no refund record, e.g. an unpaid COD cancel).
+  if (order.cancelled_at) {
+    acc[orderDate].cancelledOrders.push({
+      orderId: String(order.id),
+      orderNumber: order.name || `#${order.id}`,
+      placedAt: order.created_at,
+      cancelledAt: order.cancelled_at,
+      amount: Number(totalPrice.toFixed(2)),
+      deducted: Number(refundAmount.toFixed(2))
+    });
+  }
   
   // Track COD and prepaid orders (only count non-cancelled orders)
   if (!order.cancelled_at) {
@@ -977,7 +994,8 @@ export const monthlyFetchTotalSalesGraphQL = async (brandId, startDate, endDate)
         cancelledOrderCount: 0,
         totalTaxes: 0,
         codOrderCount: 0,
-        prepaidOrderCount: 0
+        prepaidOrderCount: 0,
+        cancelledOrders: []
       };
       currentDay.add(1, 'day');
     }
@@ -1057,6 +1075,7 @@ export const monthlyFetchTotalSalesGraphQL = async (brandId, startDate, endDate)
         totalTaxes: totalTaxes.toFixed(2),
         orderCount: day.orderCount,
         cancelledOrderCount: day.cancelledOrderCount,
+        cancelledOrders: day.cancelledOrders || [],
         codOrderCount: day.codOrderCount || 0,
         prepaidOrderCount: day.prepaidOrderCount || 0,
         currency: storeCurrency

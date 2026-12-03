@@ -9,6 +9,22 @@ const admetricsSchema = new mongoose.Schema({
     refundAmount: { type: Number, default: 0},    // Total refunds (net = totalSales - refundAmount)
     codOrderCount: { type: Number, default: 0 },  // Number of COD orders
     prepaidOrderCount: { type: Number, default: 0 }, // Number of prepaid orders
+
+    // Per-order detail for orders cancelled against this date.
+    // Listed on the order's placed date, which is where the deduction lands.
+    // `amount` is the order value; `deducted` is what actually came off sales.
+    cancelledOrders: {
+        type: [{
+            _id: false,
+            orderId: { type: String },
+            orderNumber: { type: String },
+            placedAt: { type: Date },
+            cancelledAt: { type: Date },
+            amount: { type: Number, default: 0 },
+            deducted: { type: Number, default: 0 }
+        }],
+        default: []
+    },
     
     // Ad platform metrics
     metaSpend: { type: Number, default: 0 }, 

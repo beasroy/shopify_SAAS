@@ -61,6 +61,7 @@ export const getMetricsbyID = async (req, res) => {
                     totalSpend: { $sum: "$totalSpend" },
                     dailyMetrics: {
                         $push: {
+                            _id: "$_id",
                             date: "$date",
                             totalSales: "$totalSales",
                             refundAmount: "$refundAmount",

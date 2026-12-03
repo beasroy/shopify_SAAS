@@ -667,7 +667,7 @@ import type { RootState } from "@/store"
 import { Button } from "@/components/ui/button"
 import { DatePickerWithRange } from "@/components/dashboard_component/DatePickerWithRange"
 import HelpDeskModal from "@/components/dashboard_component/HelpDeskModal"
-import type { ITooltipHeaderProps, IMonthlyAggregate } from "@/interfaces/index"
+import type { ITooltipHeaderProps, IMonthlyAggregate, ICancelledOrder } from "@/interfaces/index"
 import Loader from "@/components/dashboard_component/loader"
 import { baseURL } from "@/data/constant"
 import DataBuilding from "./components/DataBuilding"
@@ -780,6 +780,7 @@ export const ExcelMetricsPage: React.FC = () => {
   const dateFrom = useSelector((state: RootState) => state.date.from)
   const dateTo = useSelector((state: RootState) => state.date.to)
   const [expandedMonths, setExpandedMonths] = useState<string[]>([])
+  const [expandedDays, setExpandedDays] = useState<string[]>([])
   const { brandId } = useParams()
   const selectedBrandId = useSelector((state: RootState) => state.brand.selectedBrandId)
   const brandName = useSelector(
@@ -877,6 +878,10 @@ export const ExcelMetricsPage: React.FC = () => {
 
   const toggleMonth = (monthYear: string) => {
     setExpandedMonths((prev) => (prev.includes(monthYear) ? prev.filter((m) => m !== monthYear) : [...prev, monthYear]))
+  }
+
+  const toggleDay = (dayId: string) => {
+    setExpandedDays((prev) => (prev.includes(dayId) ? prev.filter((d) => d !== dayId) : [...prev, dayId]))
   }
 
   const formatCurrency = (value: number) => {
@@ -1094,14 +1099,48 @@ export const ExcelMetricsPage: React.FC = () => {
                       </Cell>
                     </tr>
                     {isExpanded &&
-                      monthData.dailyMetrics.map((daily: any) => (
-                        <tr key={daily._id} className="bg-slate-50/50 hover:bg-slate-100/50 transition-colors">
-                          <Cell isSticky className="w-8 sm:w-10 px-1.5 sm:px-2 py-1 sm:py-1.5 sticky left-0 bg-slate-50/50" />
+                      monthData.dailyMetrics.map((daily: any) => {
+                        const cancelledOrders: ICancelledOrder[] = daily.cancelledOrders ?? []
+                        const hasCancelled = cancelledOrders.length > 0
+                        const isDayExpanded = expandedDays.includes(daily._id)
+
+                        return (
+                        <React.Fragment key={daily._id}>
+                        <tr className="bg-slate-50/50 hover:bg-slate-100/50 transition-colors">
+                          <Cell isSticky className="w-8 sm:w-10 px-1.5 sm:px-2 py-1 sm:py-1.5 sticky left-0 bg-slate-50/50">
+                            {hasCancelled && (
+                              <button
+                                type="button"
+                                aria-label={`${isDayExpanded ? "Hide" : "Show"} ${cancelledOrders.length} cancelled order${cancelledOrders.length === 1 ? "" : "s"} placed on ${format(new Date(daily.date), "dd/MM/yyyy")}`}
+                                aria-expanded={isDayExpanded}
+                                onClick={() => toggleDay(daily._id)}
+                                className={`
+                                  w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center mx-auto
+                                  transition-all duration-300 transform
+                                  ${isDayExpanded ? "rotate-180 bg-amber-500" : "bg-amber-100 hover:bg-amber-200"}
+                                `}
+                              >
+                                <ChevronDown className={`w-2.5 h-2.5 sm:w-3 sm:h-3 ${isDayExpanded ? "text-white" : "text-amber-600"}`} />
+                              </button>
+                            )}
+                          </Cell>
                           <Cell
                             isSticky
                             className="sticky left-[32px] sm:left-[40px] px-2 sm:px-3 py-1 sm:py-1.5 text-xs text-gray-600 bg-slate-50/80 border-l-2 border-l-slate-300"
                           >
-                            {format(new Date(daily.date), "dd/MM/yyyy")}
+                            <span className="flex items-center gap-1.5">
+                              {format(new Date(daily.date), "dd/MM/yyyy")}
+                              {hasCancelled && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleDay(daily._id)}
+                                  title={`${cancelledOrders.length} cancelled order${cancelledOrders.length === 1 ? "" : "s"} placed on this date`}
+                                  className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-semibold hover:bg-amber-200 transition-colors"
+                                >
+                                  {cancelledOrders.length} cancelled
+                                </button>
+                              )}
+                            </span>
                           </Cell>
                           <Cell isNumeric className="px-2 sm:px-3 py-1 sm:py-1.5 text-xs" isFirstInSection={true}>
                             {formatCurrency(daily.totalSales)}
@@ -1140,7 +1179,69 @@ export const ExcelMetricsPage: React.FC = () => {
                             {formatPercentage(daily.googleROAS)}
                           </Cell>
                         </tr>
-                      ))}
+                        {hasCancelled && isDayExpanded && (
+                          <tr className="bg-amber-50/40">
+                            <td colSpan={14} className="px-0 py-0 border-b border-amber-200">
+                              <div className="px-4 sm:px-10 py-3">
+                                <div className="text-[11px] font-semibold text-amber-800 mb-2">
+                                  Cancelled orders placed on {format(new Date(daily.date), "dd/MM/yyyy")}
+                                  <span className="font-normal text-amber-700">
+                                    {" "}&mdash; listed against the date the order was placed, which is where the deduction is applied
+                                  </span>
+                                </div>
+                                <table className="w-full max-w-3xl text-xs">
+                                  <thead>
+                                    <tr className="text-left text-amber-900/70">
+                                      <th className="font-medium py-1 pr-4">Order</th>
+                                      <th className="font-medium py-1 pr-4">Cancelled on</th>
+                                      <th className="font-medium py-1 pr-4 text-right">Order amount</th>
+                                      <th className="font-medium py-1 text-right">Deducted from sales</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {cancelledOrders.map((order) => (
+                                      <tr key={order.orderId} className="border-t border-amber-200/60">
+                                        <td className="py-1 pr-4 font-medium text-gray-700">{order.orderNumber}</td>
+                                        <td className="py-1 pr-4 text-gray-600">
+                                          {order.cancelledAt ? format(new Date(order.cancelledAt), "dd/MM/yyyy") : "\u2014"}
+                                        </td>
+                                        <td className="py-1 pr-4 text-right text-gray-700">{formatCurrency(order.amount)}</td>
+                                        <td className="py-1 text-right">
+                                          {order.deducted > 0 ? (
+                                            <span className="text-gray-700">{formatCurrency(order.deducted)}</span>
+                                          ) : (
+                                            <span
+                                              className="text-amber-700 font-medium"
+                                              title="Shopify holds no refund record for this order, so nothing was deducted from sales"
+                                            >
+                                              {formatCurrency(0)}
+                                            </span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="border-t-2 border-amber-300 font-semibold text-gray-800">
+                                      <td className="py-1 pr-4" colSpan={2}>
+                                        Total ({cancelledOrders.length})
+                                      </td>
+                                      <td className="py-1 pr-4 text-right">
+                                        {formatCurrency(cancelledOrders.reduce((sum, o) => sum + (o.amount || 0), 0))}
+                                      </td>
+                                      <td className="py-1 text-right">
+                                        {formatCurrency(cancelledOrders.reduce((sum, o) => sum + (o.deducted || 0), 0))}
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
+                        )
+                      })}
                   </React.Fragment>
                 )
               })}

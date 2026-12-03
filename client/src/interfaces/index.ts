@@ -31,6 +31,17 @@ export interface ITooltipHeaderProps {
     isSubHeader?: boolean
 }
 
+export interface ICancelledOrder {
+    orderId: string
+    orderNumber: string
+    placedAt: string
+    cancelledAt: string
+    /** Order value */
+    amount: number
+    /** What actually came off sales for this order (0 when Shopify holds no refund record) */
+    deducted: number
+}
+
 export interface IDailyMetric {
     _id: string
     date: string
@@ -48,6 +59,7 @@ export interface IDailyMetric {
     metaRevenue: number
     googleSales?: number
     ROI?: number
+    cancelledOrders?: ICancelledOrder[]
 }
 
 export interface IMonthlyAggregate {

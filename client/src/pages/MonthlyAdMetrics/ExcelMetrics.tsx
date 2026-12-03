@@ -883,32 +883,38 @@ export const ExcelMetricsPage: React.FC = () => {
     setExpandedMonths((prev) => (prev.includes(monthYear) ? prev.filter((m) => m !== monthYear) : [...prev, monthYear]))
   }
 
-  const toggleDay = async (dayId: string, isoDate: string) => {
-    const isOpen = expandedDays.includes(dayId)
-    setExpandedDays((prev) => (isOpen ? prev.filter((d) => d !== dayId) : [...prev, dayId]))
-    if (isOpen || breakdowns[dayId] || breakdownLoading.includes(dayId)) return
+  // A daily metric's UTC date, as YYYY-MM-DD. Used as the identity of a row:
+  // it is unique within a brand, and it matches how AdMetrics stores `date`
+  // (UTC midnight), so it doubles as the query parameter for the breakdown.
+  // Deliberately not derived from the local-time render, which would shift the
+  // day for viewers west of UTC and request the wrong date.
+  const getDayKey = (isoDate: string) => new Date(isoDate).toISOString().slice(0, 10)
 
-    const dateKey = format(new Date(isoDate), "yyyy-MM-dd")
-    setBreakdownLoading((prev) => [...prev, dayId])
+  const toggleDay = async (dayKey: string) => {
+    const isOpen = expandedDays.includes(dayKey)
+    setExpandedDays((prev) => (isOpen ? prev.filter((d) => d !== dayKey) : [...prev, dayKey]))
+    if (isOpen || breakdowns[dayKey] || breakdownLoading.includes(dayKey)) return
+
+    setBreakdownLoading((prev) => [...prev, dayKey])
     setBreakdownErrors((prev) => {
       const next = { ...prev }
-      delete next[dayId]
+      delete next[dayKey]
       return next
     })
     try {
       const response = await axios.get(`${baseURL}/api/report/${brandId}/orders`, {
-        params: { date: dateKey },
+        params: { date: dayKey },
         withCredentials: true,
       })
-      setBreakdowns((prev) => ({ ...prev, [dayId]: response.data.data }))
+      setBreakdowns((prev) => ({ ...prev, [dayKey]: response.data.data }))
     } catch (err) {
       const message =
         axios.isAxiosError(err) && err.response?.data?.message
           ? err.response.data.message
           : "Could not load the order breakdown."
-      setBreakdownErrors((prev) => ({ ...prev, [dayId]: message }))
+      setBreakdownErrors((prev) => ({ ...prev, [dayKey]: message }))
     } finally {
-      setBreakdownLoading((prev) => prev.filter((d) => d !== dayId))
+      setBreakdownLoading((prev) => prev.filter((d) => d !== dayKey))
     }
   }
 
@@ -1128,16 +1134,17 @@ export const ExcelMetricsPage: React.FC = () => {
                     </tr>
                     {isExpanded &&
                       monthData.dailyMetrics.map((daily: any) => {
+                        const dayKey = getDayKey(daily.date)
                         const dayOrderCount: number = daily.orderCount ?? 0
                         const dayCancelledCount: number = daily.cancelledCount ?? 0
                         const hasBreakdown = dayOrderCount > 0
-                        const isDayExpanded = expandedDays.includes(daily._id)
-                        const breakdown = breakdowns[daily._id]
-                        const isBreakdownLoading = breakdownLoading.includes(daily._id)
-                        const breakdownError = breakdownErrors[daily._id]
+                        const isDayExpanded = expandedDays.includes(dayKey)
+                        const breakdown = breakdowns[dayKey]
+                        const isBreakdownLoading = breakdownLoading.includes(dayKey)
+                        const breakdownError = breakdownErrors[dayKey]
 
                         return (
-                        <React.Fragment key={daily._id}>
+                        <React.Fragment key={dayKey}>
                         <tr className="bg-slate-50/50 hover:bg-slate-100/50 transition-colors">
                           <Cell isSticky className="w-8 sm:w-10 px-1.5 sm:px-2 py-1 sm:py-1.5 sticky left-0 bg-slate-50/50">
                             {hasBreakdown && (
@@ -1145,7 +1152,7 @@ export const ExcelMetricsPage: React.FC = () => {
                                 type="button"
                                 aria-label={`${isDayExpanded ? "Hide" : "Show"} the ${dayOrderCount} order${dayOrderCount === 1 ? "" : "s"} behind ${format(new Date(daily.date), "dd/MM/yyyy")}`}
                                 aria-expanded={isDayExpanded}
-                                onClick={() => toggleDay(daily._id, daily.date)}
+                                onClick={() => toggleDay(dayKey)}
                                 className={`
                                   w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center mx-auto
                                   transition-all duration-300 transform
@@ -1165,7 +1172,7 @@ export const ExcelMetricsPage: React.FC = () => {
                               {hasBreakdown && (
                                 <button
                                   type="button"
-                                  onClick={() => toggleDay(daily._id, daily.date)}
+                                  onClick={() => toggleDay(dayKey)}
                                   title="Show the orders behind this day's total sales"
                                   className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-semibold hover:bg-amber-200 transition-colors whitespace-nowrap"
                                 >

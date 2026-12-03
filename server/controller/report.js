@@ -70,7 +70,16 @@ export const getMetricsbyID = async (req, res) => {
                             metaRevenue: "$metaRevenue",
                             googleROAS: "$googleROAS",
                             grossROI: "$grossROI",
-                            cancelledOrders: { $ifNull: ["$cancelledOrders", []] },
+                            orderCount: { $size: { $ifNull: ["$orders", []] } },
+                            cancelledCount: {
+                                $size: {
+                                    $filter: {
+                                        input: { $ifNull: ["$orders", []] },
+                                        as: "o",
+                                        cond: { $ne: ["$$o.cancelledAt", null] }
+                                    }
+                                }
+                            },
                         }
                     }
                 }
@@ -111,8 +120,62 @@ export const getMetricsbyID = async (req, res) => {
 };
 
 
- 
+/**
+ * Per-day order breakdown behind a single row of the metrics table.
+ *
+ * Served on demand rather than inside getMetricsbyID: a year of daily rows
+ * with every order inlined would be a multi-megabyte response on a busy store.
+ *
+ * sum(amount) - sum(refunded) is exactly how the day's totalSales was built,
+ * so the returned totals reconcile with the row the user expanded.
+ */
+export const getDailyOrderBreakdown = async (req, res) => {
+    const { brandId } = req.params;
+    const { date } = req.query;
 
+    try {
+        if (!date) {
+            return res.status(400).json({ success: false, message: 'date is required (YYYY-MM-DD)' });
+        }
 
+        const dayStart = new Date(`${date}T00:00:00.000Z`);
+        if (Number.isNaN(dayStart.getTime())) {
+            return res.status(400).json({ success: false, message: 'Invalid date format. Expected YYYY-MM-DD.' });
+        }
+        const dayEnd = new Date(dayStart);
+        dayEnd.setUTCHours(23, 59, 59, 999);
 
+        const metric = await AdMetrics.findOne({
+            brandId: new mongoose.Types.ObjectId(String(brandId)),
+            date: { $gte: dayStart, $lte: dayEnd }
+        }).select('date totalSales orders').lean();
 
+        if (!metric) {
+            return res.status(404).json({ success: false, message: 'No metrics found for that date.' });
+        }
+
+        const orders = Array.isArray(metric.orders) ? metric.orders : [];
+        const grossAmount = orders.reduce((sum, o) => sum + (o.amount || 0), 0);
+        const refundedAmount = orders.reduce((sum, o) => sum + (o.refunded || 0), 0);
+
+        res.status(200).json({
+            success: true,
+            data: {
+                date: metric.date,
+                orders,
+                orderCount: orders.length,
+                cancelledCount: orders.filter(o => o.cancelledAt).length,
+                grossAmount: Number(grossAmount.toFixed(2)),
+                refundedAmount: Number(refundedAmount.toFixed(2)),
+                // What the two columns above add up to
+                netSales: Number((grossAmount - refundedAmount).toFixed(2)),
+                // What the table actually shows for this day, so a mismatch
+                // (e.g. a day synced before order detail was recorded) is visible
+                storedTotalSales: metric.totalSales
+            }
+        });
+    } catch (error) {
+        console.error("Error fetching daily order breakdown:", error);
+        res.status(500).json({ success: false, message: "Server error", error: error.message });
+    }
+};

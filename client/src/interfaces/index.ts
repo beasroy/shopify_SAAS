@@ -31,15 +31,29 @@ export interface ITooltipHeaderProps {
     isSubHeader?: boolean
 }
 
-export interface ICancelledOrder {
+export interface IBreakdownOrder {
     orderId: string
     orderNumber: string
     placedAt: string
-    cancelledAt: string
-    /** Order value */
+    /** null when the order was not cancelled */
+    cancelledAt: string | null
+    /** Order value, after the tax adjustment applied during aggregation */
     amount: number
-    /** What actually came off sales for this order (0 when Shopify holds no refund record) */
-    deducted: number
+    /** What came off sales for this order (0 when Shopify holds no refund record) */
+    refunded: number
+}
+
+export interface IDailyOrderBreakdown {
+    date: string
+    orders: IBreakdownOrder[]
+    orderCount: number
+    cancelledCount: number
+    grossAmount: number
+    refundedAmount: number
+    /** grossAmount - refundedAmount */
+    netSales: number
+    /** The totalSales stored for the day; should equal netSales */
+    storedTotalSales: number
 }
 
 export interface IDailyMetric {
@@ -59,7 +73,8 @@ export interface IDailyMetric {
     metaRevenue: number
     googleSales?: number
     ROI?: number
-    cancelledOrders?: ICancelledOrder[]
+    orderCount?: number
+    cancelledCount?: number
 }
 
 export interface IMonthlyAggregate {

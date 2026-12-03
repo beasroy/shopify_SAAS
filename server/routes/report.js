@@ -1,5 +1,5 @@
 import express from 'express';
-import { getMetricsbyID,  } from '../controller/report.js';
+import { getMetricsbyID, getDailyOrderBreakdown } from '../controller/report.js';
 import AdMetrics from '../models/AdMetrics.js';
 import Order from '../models/Order.js';
 import moment from "moment";
@@ -12,6 +12,7 @@ import crypto from 'crypto';
 
 const router = express.Router();
 
+router.get('/:brandId/orders', verifyAuth, getDailyOrderBreakdown);
 router.get('/:brandId',verifyAuth, getMetricsbyID);
 // API endpoint to check refund cache
 // router.post('/refund-cache/:brandId', checkRefundCache);

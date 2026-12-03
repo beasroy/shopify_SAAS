@@ -10,18 +10,20 @@ const admetricsSchema = new mongoose.Schema({
     codOrderCount: { type: Number, default: 0 },  // Number of COD orders
     prepaidOrderCount: { type: Number, default: 0 }, // Number of prepaid orders
 
-    // Per-order detail for orders cancelled against this date.
-    // Listed on the order's placed date, which is where the deduction lands.
-    // `amount` is the order value; `deducted` is what actually came off sales.
-    cancelledOrders: {
+    // Per-order detail backing this date's totals, for every non-test order
+    // placed on it. sum(amount) - sum(refunded) === totalSales for the day.
+    // `cancelledAt` is null for orders that were not cancelled.
+    // Served on demand by the daily-breakdown endpoint, not by the main
+    // metrics aggregate, to keep that response small over long date ranges.
+    orders: {
         type: [{
             _id: false,
             orderId: { type: String },
             orderNumber: { type: String },
             placedAt: { type: Date },
-            cancelledAt: { type: Date },
+            cancelledAt: { type: Date, default: null },
             amount: { type: Number, default: 0 },
-            deducted: { type: Number, default: 0 }
+            refunded: { type: Number, default: 0 }
         }],
         default: []
     },

@@ -93,6 +93,10 @@ export const ORDERS_QUERY = `
           test
           tags
           cancelledAt
+          cancelReason
+          cancellation {
+            staffNote
+          }
           shippingAddress {
             city
             province
@@ -479,6 +483,8 @@ export function convertGraphQLOrderToRESTFormat(graphQLOrder) {
     state: graphQLOrder.shippingAddress?.province || '',
     country: graphQLOrder.shippingAddress?.country || '',
     cancelled_at: graphQLOrder.cancelledAt,
+    cancel_reason: graphQLOrder.cancelReason || null,
+    cancellation_staff_note: graphQLOrder.cancellation?.staffNote || null,
     total_price: graphQLOrder.totalPriceSet?.shopMoney?.amount || '0',
     subtotal_price: graphQLOrder.subtotalPriceSet?.shopMoney?.amount || '0',
     total_discounts: graphQLOrder.totalDiscountsSet?.shopMoney?.amount || '0',
@@ -708,6 +714,11 @@ async function processOrderForDay(order, acc, storeTimezone, brandId) {
     orderNumber: order.name || `#${order.id}`,
     placedAt: order.created_at,
     cancelledAt: order.cancelled_at || null,
+    // Shopify's enum reason (CUSTOMER, INVENTORY, ...), set on nearly every
+    // cancellation, and the optional free-text note, which is null unless
+    // whoever cancelled actually typed one.
+    cancelReason: order.cancel_reason || null,
+    cancellationNote: order.cancellation_staff_note || null,
     // Stored unrounded so sum(amount) - sum(refunded) reconciles exactly with
     // the day's totalSales; rounding each order first would drift by cents.
     amount: totalPrice,

@@ -136,6 +136,29 @@ export const getMetricsbyID = async (req, res) => {
  * sum(amount) - sum(refunded) is exactly how the day's totalSales was built,
  * so the returned totals reconcile with the row the user expanded.
  */
+/**
+ * One day's orders plus the totals they add up to.
+ * sum(amount) - sum(refunded) is exactly how that day's totalSales was built,
+ * so netSales should equal storedTotalSales; a gap means the day was last
+ * synced before per-order detail was recorded.
+ */
+const summariseDayOrders = (metric) => {
+    const orders = Array.isArray(metric.orders) ? metric.orders : [];
+    const grossAmount = orders.reduce((sum, o) => sum + (o.amount || 0), 0);
+    const refundedAmount = orders.reduce((sum, o) => sum + (o.refunded || 0), 0);
+
+    return {
+        date: metric.date,
+        orders,
+        orderCount: orders.length,
+        cancelledCount: orders.filter(o => o.cancelledAt).length,
+        grossAmount: Number(grossAmount.toFixed(2)),
+        refundedAmount: Number(refundedAmount.toFixed(2)),
+        netSales: Number((grossAmount - refundedAmount).toFixed(2)),
+        storedTotalSales: metric.totalSales
+    };
+};
+
 export const getDailyOrderBreakdown = async (req, res) => {
     const { brandId } = req.params;
     const { date } = req.query;
@@ -161,28 +184,60 @@ export const getDailyOrderBreakdown = async (req, res) => {
             return res.status(404).json({ success: false, message: 'No metrics found for that date.' });
         }
 
-        const orders = Array.isArray(metric.orders) ? metric.orders : [];
-        const grossAmount = orders.reduce((sum, o) => sum + (o.amount || 0), 0);
-        const refundedAmount = orders.reduce((sum, o) => sum + (o.refunded || 0), 0);
+        res.status(200).json({ success: true, data: summariseDayOrders(metric) });
+    } catch (error) {
+        console.error("Error fetching daily order breakdown:", error);
+        res.status(500).json({ success: false, message: "Server error", error: error.message });
+    }
+};
+
+
+/**
+ * Every day's order breakdown across a range, for the spreadsheet export.
+ * One request rather than the per-day endpoint called once per date, which
+ * would be hundreds of round trips over a year-long range.
+ */
+export const getOrderBreakdownRange = async (req, res) => {
+    const { brandId } = req.params;
+    const { startDate, endDate } = req.query;
+
+    try {
+        if (!startDate || !endDate) {
+            return res.status(400).json({ success: false, message: 'startDate and endDate are required (YYYY-MM-DD)' });
+        }
+
+        const rangeStart = new Date(`${startDate}T00:00:00.000Z`);
+        const rangeEnd = new Date(`${endDate}T00:00:00.000Z`);
+        if (Number.isNaN(rangeStart.getTime()) || Number.isNaN(rangeEnd.getTime())) {
+            return res.status(400).json({ success: false, message: 'Invalid date format. Expected YYYY-MM-DD.' });
+        }
+        if (rangeStart > rangeEnd) {
+            return res.status(400).json({ success: false, message: 'startDate must not be after endDate.' });
+        }
+        rangeEnd.setUTCHours(23, 59, 59, 999);
+
+        const metrics = await AdMetrics.find({
+            brandId: new mongoose.Types.ObjectId(String(brandId)),
+            date: { $gte: rangeStart, $lte: rangeEnd }
+        })
+            .select('date totalSales orders')
+            .sort({ date: 1 })
+            .lean();
+
+        // Days with no recorded orders are left out rather than returned empty:
+        // the export has nothing to write for them.
+        const days = metrics.map(summariseDayOrders).filter(day => day.orderCount > 0);
 
         res.status(200).json({
             success: true,
             data: {
-                date: metric.date,
-                orders,
-                orderCount: orders.length,
-                cancelledCount: orders.filter(o => o.cancelledAt).length,
-                grossAmount: Number(grossAmount.toFixed(2)),
-                refundedAmount: Number(refundedAmount.toFixed(2)),
-                // What the two columns above add up to
-                netSales: Number((grossAmount - refundedAmount).toFixed(2)),
-                // What the table actually shows for this day, so a mismatch
-                // (e.g. a day synced before order detail was recorded) is visible
-                storedTotalSales: metric.totalSales
+                days,
+                dayCount: days.length,
+                orderCount: days.reduce((sum, d) => sum + d.orderCount, 0)
             }
         });
     } catch (error) {
-        console.error("Error fetching daily order breakdown:", error);
+        console.error("Error fetching order breakdown range:", error);
         res.status(500).json({ success: false, message: "Server error", error: error.message });
     }
 };

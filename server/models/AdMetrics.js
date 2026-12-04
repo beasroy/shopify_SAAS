@@ -27,7 +27,11 @@ const admetricsSchema = new mongoose.Schema({
             // Optional staff note from the cancellation; null when none was written
             cancellationNote: { type: String, default: null },
             amount: { type: Number, default: 0 },
-            refunded: { type: Number, default: 0 }
+            refunded: { type: Number, default: 0 },
+            // Shopify's order tags verbatim, e.g. ["COD", "GoKwik", "Medium Risk"]
+            tags: { type: [String], default: [] },
+            // "Low" | "Medium" | "High", read off those tags; null when untagged
+            riskLevel: { type: String, default: null }
         }],
         default: []
     },

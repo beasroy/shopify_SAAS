@@ -45,6 +45,10 @@ export interface IBreakdownOrder {
     amount: number
     /** What came off sales for this order (0 when Shopify holds no refund record) */
     refunded: number
+    /** Shopify's order tags verbatim, e.g. ["COD", "GoKwik", "Medium Risk"] */
+    tags?: string[]
+    /** GoKwik's RTO risk read off those tags; null when none of them says */
+    riskLevel?: "Low" | "Medium" | "High" | null
 }
 
 export interface IDailyOrderBreakdown {
@@ -52,6 +56,8 @@ export interface IDailyOrderBreakdown {
     orders: IBreakdownOrder[]
     orderCount: number
     cancelledCount: number
+    /** Risk-tag tally for the day; the four always sum to orderCount */
+    riskCounts?: { high: number; medium: number; low: number; untagged: number }
     grossAmount: number
     refundedAmount: number
     /** grossAmount - refundedAmount */

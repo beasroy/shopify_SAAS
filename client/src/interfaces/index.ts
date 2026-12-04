@@ -75,6 +75,10 @@ export interface IDailyMetric {
     refundAmount: number
     netROI: number
     metaRevenue: number
+    /** metaSpend restricted to Sales-objective campaigns */
+    metaSalesSpend?: number
+    /** metaRevenue restricted to Sales-objective campaigns */
+    metaSalesRevenue?: number
     googleSales?: number
     ROI?: number
     orderCount?: number
@@ -96,6 +100,8 @@ export interface IMonthlyAggregate {
     totalSales: number
     refundAmount: number
     netROI: number
+    metaSalesSpend?: number
+    metaSalesRevenue?: number
     dailyMetrics: IDailyMetric[]
     month: number
     year: number

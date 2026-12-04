@@ -1019,7 +1019,7 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                     $lte: endDate
                 }
             }).sort({ date: 1 });
-
+  
             if (existingMetrics.length === 0) {
                 console.log('No existing metrics found for new store. Triggering full calculation...');
                 // If no existing metrics, trigger full calculation

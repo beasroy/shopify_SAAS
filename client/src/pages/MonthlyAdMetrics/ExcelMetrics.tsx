@@ -694,6 +694,19 @@ const CANCEL_REASON_LABELS: Record<string, string> = {
   STAFF: "Staff error",
 }
 
+/** GoKwik's RTO verdict, written onto the Shopify order as a tag. */
+const RISK_TAG_PATTERN = /(?:^|[^a-z])(low|medium|high)[\s_-]*risk(?![a-z])/i
+
+const RISK_CHIP_STYLES: Record<string, string> = {
+  High: "bg-red-100 text-red-700 border-red-200",
+  Medium: "bg-amber-100 text-amber-800 border-amber-200",
+  Low: "bg-emerald-100 text-emerald-700 border-emerald-200",
+}
+
+/** The order's other tags, with the risk one dropped so it isn't shown twice. */
+export const otherOrderTags = (tags?: string[], riskLevel?: string | null): string[] =>
+  (tags ?? []).filter((tag) => !(riskLevel && RISK_TAG_PATTERN.test(tag)))
+
 export const formatCancelReason = (reason: string | null): string | null => {
   if (!reason) return null
   return CANCEL_REASON_LABELS[reason] ?? reason.charAt(0) + reason.slice(1).toLowerCase()
@@ -1312,11 +1325,38 @@ export const ExcelMetricsPage: React.FC = () => {
 
                                 {breakdown && !isBreakdownLoading && !breakdownError && (
                                   <>
+                                    {breakdown.riskCounts &&
+                                      breakdown.orderCount > breakdown.riskCounts.untagged && (
+                                        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-amber-900/80">
+                                          <span className="font-medium">GoKwik risk:</span>
+                                          {(["High", "Medium", "Low"] as const).map((level) => {
+                                            const count =
+                                              breakdown.riskCounts![level.toLowerCase() as "high" | "medium" | "low"]
+                                            return count > 0 ? (
+                                              <span
+                                                key={level}
+                                                className={`px-1.5 py-0.5 rounded border font-medium ${RISK_CHIP_STYLES[level]}`}
+                                              >
+                                                {count} {level.toLowerCase()}
+                                              </span>
+                                            ) : null
+                                          })}
+                                          {breakdown.riskCounts.untagged > 0 && (
+                                            <span
+                                              className="text-gray-500"
+                                              title="No risk tag on these orders — placed outside the GoKwik checkout, or synced before tags were stored"
+                                            >
+                                              {breakdown.riskCounts.untagged} untagged
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
                                     <div className="overflow-x-auto">
                                       <table className="w-full max-w-3xl text-xs">
                                         <thead>
                                           <tr className="text-left text-amber-900/70">
                                             <th className="font-medium py-1 pr-4">Order</th>
+                                            <th className="font-medium py-1 pr-4">Risk</th>
                                             <th className="font-medium py-1 pr-4">Status</th>
                                             <th className="font-medium py-1 pr-4 text-right">Order amount</th>
                                             <th className="font-medium py-1 text-right">Refunded</th>
@@ -1327,6 +1367,32 @@ export const ExcelMetricsPage: React.FC = () => {
                                             <tr key={order.orderId} className="border-t border-amber-200/60">
                                               <td className="py-1 pr-4 font-medium text-gray-700 whitespace-nowrap align-top">
                                                 {order.orderNumber}
+                                                {otherOrderTags(order.tags, order.riskLevel).length > 0 && (
+                                                  <div className="mt-0.5 flex flex-wrap gap-1 max-w-[12rem] whitespace-normal">
+                                                    {otherOrderTags(order.tags, order.riskLevel).map((tag) => (
+                                                      <span
+                                                        key={tag}
+                                                        className="px-1 py-0.5 rounded bg-gray-100 text-gray-600 text-[10px] font-normal"
+                                                      >
+                                                        {tag}
+                                                      </span>
+                                                    ))}
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="py-1 pr-4 align-top">
+                                                {order.riskLevel ? (
+                                                  <span
+                                                    className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
+                                                      RISK_CHIP_STYLES[order.riskLevel] ??
+                                                      "bg-gray-100 text-gray-600 border-gray-200"
+                                                    }`}
+                                                  >
+                                                    {order.riskLevel} risk
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-gray-400">&mdash;</span>
+                                                )}
                                               </td>
                                               <td className="py-1 pr-4 text-gray-600 align-top">
                                                 {order.cancelledAt ? (
@@ -1371,7 +1437,7 @@ export const ExcelMetricsPage: React.FC = () => {
                                         </tbody>
                                         <tfoot>
                                           <tr className="border-t-2 border-amber-300 font-semibold text-gray-800">
-                                            <td className="py-1 pr-4 whitespace-nowrap" colSpan={2}>
+                                            <td className="py-1 pr-4 whitespace-nowrap" colSpan={3}>
                                               Total ({breakdown.orderCount} order{breakdown.orderCount === 1 ? "" : "s"}
                                               {breakdown.cancelledCount > 0 && `, ${breakdown.cancelledCount} cancelled`})
                                             </td>
@@ -1470,6 +1536,9 @@ export const ExcelMetricsPage: React.FC = () => {
         "Google ROAS",
         "Orders",
         "Cancelled Orders",
+        "High Risk",
+        "Medium Risk",
+        "Low Risk",
         "Order Amounts",
         "Refunded",
         "Order Amounts - Refunded",
@@ -1502,6 +1571,9 @@ export const ExcelMetricsPage: React.FC = () => {
           "",
           "",
           "",
+          "",
+          "",
+          "",
         ])
 
         monthData.dailyMetrics.forEach((daily: any) => {
@@ -1524,6 +1596,9 @@ export const ExcelMetricsPage: React.FC = () => {
             daily.googleROAS ?? 0,
             day?.orderCount ?? "",
             day?.cancelledCount ?? "",
+            day?.riskCounts?.high ?? "",
+            day?.riskCounts?.medium ?? "",
+            day?.riskCounts?.low ?? "",
             day?.grossAmount ?? "",
             day?.refundedAmount ?? "",
             // The arithmetic the dashboard panel shows; equals Total Sales
@@ -1535,6 +1610,8 @@ export const ExcelMetricsPage: React.FC = () => {
       const orderHeaders = [
         "Date",
         "Order",
+        "Risk",
+        "Tags",
         "Status",
         "Cancelled On",
         "Cancel Reason",
@@ -1551,6 +1628,8 @@ export const ExcelMetricsPage: React.FC = () => {
           orderRows.push([
             dayLabel,
             order.orderNumber,
+            order.riskLevel ?? "",
+            otherOrderTags(order.tags, order.riskLevel).join(", "),
             order.cancelledAt ? "Cancelled" : "Active",
             order.cancelledAt ? format(new Date(order.cancelledAt), "dd/MM/yyyy") : "",
             formatCancelReason(order.cancelReason) ?? "",
@@ -1562,9 +1641,21 @@ export const ExcelMetricsPage: React.FC = () => {
 
         // Per-day totals and the calculation they feed, so the sheet reconciles
         // with Total Sales without the reader redoing the sum.
+        const riskParts = day.riskCounts
+          ? (["high", "medium", "low"] as const)
+              .filter((level) => day.riskCounts![level] > 0)
+              .map((level) => `${day.riskCounts![level]} ${level} risk`)
+          : []
+
         orderRows.push([
           dayLabel,
-          `Total (${day.orderCount} orders, ${day.cancelledCount} cancelled)`,
+          `Total (${[
+            `${day.orderCount} orders`,
+            `${day.cancelledCount} cancelled`,
+            ...riskParts,
+          ].join(", ")})`,
+          "",
+          "",
           "",
           "",
           "",
@@ -1572,7 +1663,7 @@ export const ExcelMetricsPage: React.FC = () => {
           day.grossAmount,
           day.refundedAmount,
         ])
-        orderRows.push(["", "", "", "", "", "Total sales for this day", day.netSales, ""])
+        orderRows.push(["", "", "", "", "", "", "", "Total sales for this day", day.netSales, ""])
         orderRows.push([])
       })
 
@@ -1585,8 +1676,8 @@ export const ExcelMetricsPage: React.FC = () => {
       if (orderRows.length) {
         const ordersSheet = XLSX.utils.aoa_to_sheet([orderHeaders, ...orderRows])
         ordersSheet["!cols"] = [
-          { wch: 12 }, { wch: 30 }, { wch: 10 }, { wch: 14 },
-          { wch: 18 }, { wch: 50 }, { wch: 14 }, { wch: 14 },
+          { wch: 12 }, { wch: 34 }, { wch: 10 }, { wch: 28 }, { wch: 10 },
+          { wch: 14 }, { wch: 18 }, { wch: 50 }, { wch: 14 }, { wch: 14 },
         ]
         XLSX.utils.book_append_sheet(workbook, ordersSheet, "Order Breakdown")
       }

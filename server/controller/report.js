@@ -147,11 +147,22 @@ const summariseDayOrders = (metric) => {
     const grossAmount = orders.reduce((sum, o) => sum + (o.amount || 0), 0);
     const refundedAmount = orders.reduce((sum, o) => sum + (o.refunded || 0), 0);
 
+    // Tally of GoKwik's RTO risk tags for the day. `untagged` covers orders
+    // placed outside the GoKwik checkout as well as any synced before the tag
+    // was being stored, so the four always sum to orderCount.
+    const riskCounts = { high: 0, medium: 0, low: 0, untagged: 0 };
+    orders.forEach(o => {
+        const key = typeof o.riskLevel === 'string' ? o.riskLevel.toLowerCase() : '';
+        if (key === 'high' || key === 'medium' || key === 'low') riskCounts[key]++;
+        else riskCounts.untagged++;
+    });
+
     return {
         date: metric.date,
         orders,
         orderCount: orders.length,
         cancelledCount: orders.filter(o => o.cancelledAt).length,
+        riskCounts,
         grossAmount: Number(grossAmount.toFixed(2)),
         refundedAmount: Number(refundedAmount.toFixed(2)),
         netSales: Number((grossAmount - refundedAmount).toFixed(2)),

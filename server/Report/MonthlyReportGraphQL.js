@@ -632,6 +632,27 @@ export async function storeOrderData(brandId, order, totalPrice, refundAmount, r
 /**
  * Process order for daily sales calculation
  */
+/**
+ * GoKwik writes its RTO risk assessment onto the Shopify order as a plain tag
+ * ("Medium Risk", alongside "COD" and "GoKwik"). Pull the level out of whatever
+ * the tag list holds rather than matching one exact string, so a change of
+ * casing, separator or prefix ("rto_high_risk") still resolves.
+ */
+const RISK_TAG_PATTERN = /(?:^|[^a-z])(low|medium|high)[\s_-]*risk(?![a-z])/i;
+
+export function extractRiskLevel(tags) {
+  if (!Array.isArray(tags)) return null;
+  for (const tag of tags) {
+    if (typeof tag !== 'string') continue;
+    const match = tag.match(RISK_TAG_PATTERN);
+    if (match) {
+      const level = match[1].toLowerCase();
+      return level.charAt(0).toUpperCase() + level.slice(1);
+    }
+  }
+  return null;
+}
+
 async function processOrderForDay(order, acc, storeTimezone, brandId) {
   const orderDate = moment.tz(order.created_at, storeTimezone).format('YYYY-MM-DD');
   
@@ -722,7 +743,13 @@ async function processOrderForDay(order, acc, storeTimezone, brandId) {
     // Stored unrounded so sum(amount) - sum(refunded) reconciles exactly with
     // the day's totalSales; rounding each order first would drift by cents.
     amount: totalPrice,
-    refunded: refundAmount
+    refunded: refundAmount,
+    // Every tag Shopify holds for the order, as-is. These carry the checkout
+    // provider's own labels (GoKwik's "Medium Risk", "COD") plus anything staff
+    // or apps have added, so they are stored whole rather than filtered.
+    tags: Array.isArray(order.tags) ? order.tags : [],
+    // Low/Medium/High lifted out of those tags; null when none of them says.
+    riskLevel: extractRiskLevel(order.tags)
   });
   
   // Track COD and prepaid orders (only count non-cancelled orders)

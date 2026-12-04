@@ -655,6 +655,7 @@
 
 import React, { useEffect, useMemo, useState } from "react"
 import axios from "axios"
+import * as XLSX from "xlsx-js-style"
 import { format } from "date-fns"
 import { useParams } from "react-router-dom"
 import CollapsibleSidebar from "@/components/dashboard_component/CollapsibleSidebar"
@@ -799,6 +800,7 @@ export const ExcelMetricsPage: React.FC = () => {
   const [expandedMonths, setExpandedMonths] = useState<string[]>([])
   const [expandedDays, setExpandedDays] = useState<string[]>([])
   const [salesCampaignsOnly, setSalesCampaignsOnly] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [breakdowns, setBreakdowns] = useState<Record<string, IDailyOrderBreakdown>>({})
   const [breakdownLoading, setBreakdownLoading] = useState<string[]>([])
   const [breakdownErrors, setBreakdownErrors] = useState<Record<string, string>>({})
@@ -1418,14 +1420,39 @@ export const ExcelMetricsPage: React.FC = () => {
     )
   }
 
-  const handleExport = () => {
+  const handleExport = async () => {
+    if (exporting) return
+
     try {
       if (!processedData || !processedData.length) {
         window.alert("No metrics data available to export for the selected date range.")
         return
       }
 
-      const headers = [
+      setExporting(true)
+
+      // Pull every day's orders in one request. Calling the per-day endpoint
+      // once per date would be hundreds of round trips over a long range.
+      let breakdownDays: IDailyOrderBreakdown[] = []
+      let breakdownFailed = false
+      try {
+        const dayKeys = processedData
+          .flatMap((m: any) => m.dailyMetrics.map((d: any) => getDayKey(d.date)))
+          .sort()
+        if (dayKeys.length) {
+          const response = await axios.get(`${baseURL}/api/report/${brandId}/orders/range`, {
+            params: { startDate: dayKeys[0], endDate: dayKeys[dayKeys.length - 1] },
+            withCredentials: true,
+          })
+          breakdownDays = response.data?.data?.days ?? []
+        }
+      } catch (err) {
+        // The metrics sheet is still worth exporting without the breakdown.
+        console.error("Could not load the order breakdown for export", err)
+        breakdownFailed = true
+      }
+
+      const metricsHeaders = [
         "Level",
         "Month",
         "Date",
@@ -1441,14 +1468,20 @@ export const ExcelMetricsPage: React.FC = () => {
         "Google Spend",
         "Google Sales",
         "Google ROAS",
+        "Orders",
+        "Cancelled Orders",
+        "Order Amounts",
+        "Refunded",
+        "Order Amounts - Refunded",
       ]
 
-      const rows: (string | number)[][] = []
+      const byDate = new Map(breakdownDays.map((day) => [getDayKey(day.date), day]))
+      const metricsRows: (string | number)[][] = []
 
       processedData.forEach((monthData: any) => {
         const monthLabel = format(new Date(monthData.year, monthData.month - 1), "MMM yyyy")
 
-        rows.push([
+        metricsRows.push([
           "Month",
           monthLabel,
           "",
@@ -1464,10 +1497,16 @@ export const ExcelMetricsPage: React.FC = () => {
           monthData.googleSpend ?? 0,
           monthData.googleSales ?? 0,
           monthData.googleROAS ?? 0,
+          "",
+          "",
+          "",
+          "",
+          "",
         ])
 
         monthData.dailyMetrics.forEach((daily: any) => {
-          rows.push([
+          const day = byDate.get(getDayKey(daily.date))
+          metricsRows.push([
             "Day",
             monthLabel,
             format(new Date(daily.date), "dd/MM/yyyy"),
@@ -1483,38 +1522,93 @@ export const ExcelMetricsPage: React.FC = () => {
             daily.googleSpend ?? 0,
             daily.googleSales ?? 0,
             daily.googleROAS ?? 0,
+            day?.orderCount ?? "",
+            day?.cancelledCount ?? "",
+            day?.grossAmount ?? "",
+            day?.refundedAmount ?? "",
+            // The arithmetic the dashboard panel shows; equals Total Sales
+            day?.netSales ?? "",
           ])
         })
       })
 
-      const escapeCell = (value: string | number) => {
-        const str = String(value ?? "")
-        const escaped = str.replace(/"/g, '""')
-        return `"${escaped}"`
+      const orderHeaders = [
+        "Date",
+        "Order",
+        "Status",
+        "Cancelled On",
+        "Cancel Reason",
+        "Cancellation Note",
+        "Order Amount",
+        "Refunded",
+      ]
+
+      const orderRows: (string | number)[][] = []
+      breakdownDays.forEach((day) => {
+        const dayLabel = format(new Date(day.date), "dd/MM/yyyy")
+
+        day.orders.forEach((order) => {
+          orderRows.push([
+            dayLabel,
+            order.orderNumber,
+            order.cancelledAt ? "Cancelled" : "Active",
+            order.cancelledAt ? format(new Date(order.cancelledAt), "dd/MM/yyyy") : "",
+            formatCancelReason(order.cancelReason) ?? "",
+            order.cancellationNote ?? "",
+            order.amount ?? 0,
+            order.refunded ?? 0,
+          ])
+        })
+
+        // Per-day totals and the calculation they feed, so the sheet reconciles
+        // with Total Sales without the reader redoing the sum.
+        orderRows.push([
+          dayLabel,
+          `Total (${day.orderCount} orders, ${day.cancelledCount} cancelled)`,
+          "",
+          "",
+          "",
+          "Order amounts - refunded = total sales",
+          day.grossAmount,
+          day.refundedAmount,
+        ])
+        orderRows.push(["", "", "", "", "", "Total sales for this day", day.netSales, ""])
+        orderRows.push([])
+      })
+
+      const workbook = XLSX.utils.book_new()
+
+      const metricsSheet = XLSX.utils.aoa_to_sheet([metricsHeaders, ...metricsRows])
+      metricsSheet["!cols"] = metricsHeaders.map((header) => ({ wch: Math.max(12, header.length + 2) }))
+      XLSX.utils.book_append_sheet(workbook, metricsSheet, "Metrics")
+
+      if (orderRows.length) {
+        const ordersSheet = XLSX.utils.aoa_to_sheet([orderHeaders, ...orderRows])
+        ordersSheet["!cols"] = [
+          { wch: 12 }, { wch: 30 }, { wch: 10 }, { wch: 14 },
+          { wch: 18 }, { wch: 50 }, { wch: 14 }, { wch: 14 },
+        ]
+        XLSX.utils.book_append_sheet(workbook, ordersSheet, "Order Breakdown")
       }
 
-      const csvBody =
-        [headers, ...rows]
-          .map((row) => row.map(escapeCell).join(","))
-          .join("\r\n")
-
-      const csvContent = `\uFEFF${csvBody}`
-
-      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" })
-      const url = URL.createObjectURL(blob)
-
-      const link = document.createElement("a")
       const fromPart = startDate || "start"
       const toPart = endDate || "end"
-      link.href = url
-      link.download = `monthly-ad-metrics-${brandName ?? "brand"}-${fromPart}-to-${toPart}.csv`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      URL.revokeObjectURL(url)
+      XLSX.writeFile(workbook, `monthly-ad-metrics-${brandName ?? "brand"}-${fromPart}-to-${toPart}.xlsx`)
+
+      if (breakdownFailed) {
+        window.alert(
+          "Exported the metrics, but the order breakdown could not be loaded, so that sheet was left out."
+        )
+      } else if (!orderRows.length) {
+        window.alert(
+          "Exported the metrics. No per-order detail is recorded for these dates yet, so the Order Breakdown sheet was left out — re-sync the range to populate it."
+        )
+      }
     } catch (err) {
-      console.error("Failed to export metrics CSV", err)
+      console.error("Failed to export metrics", err)
       window.alert("Something went wrong while exporting. Please check the console for details.")
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -1615,9 +1709,15 @@ export const ExcelMetricsPage: React.FC = () => {
                   >
                     {isFullScreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
                   </Button>
-                  <Button onClick={handleExport} variant="outline" size="sm" className="gap-1.5 bg-white flex-shrink-0">
+                  <Button
+                    onClick={handleExport}
+                    disabled={exporting}
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5 bg-white flex-shrink-0"
+                  >
                     <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                    <span className="hidden md:block text-sm">Export</span>
+                    <span className="hidden md:block text-sm">{exporting ? "Exporting…" : "Export"}</span>
                   </Button>
                   <span className="md:block hidden">
                     <HeaderNotificationDropdown />

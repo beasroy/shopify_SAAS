@@ -681,6 +681,23 @@ export const formatCurrency = (amount: number, currencyCode: string = 'USD'): st
   return formatCurrencyUtil(amount, currencyCode);
 };
 
+// Shopify's OrderCancelReason enum, rendered for people. Anything unrecognised
+// falls back to title-cased raw value rather than being hidden, so a value
+// Shopify adds later still shows up instead of silently disappearing.
+const CANCEL_REASON_LABELS: Record<string, string> = {
+  CUSTOMER: "Customer",
+  DECLINED: "Payment declined",
+  FRAUD: "Fraud",
+  INVENTORY: "Out of stock",
+  OTHER: "Other",
+  STAFF: "Staff error",
+}
+
+export const formatCancelReason = (reason: string | null): string | null => {
+  if (!reason) return null
+  return CANCEL_REASON_LABELS[reason] ?? reason.charAt(0) + reason.slice(1).toLowerCase()
+}
+
 function TooltipHeader({
   title,
   tooltip,
@@ -1254,22 +1271,34 @@ export const ExcelMetricsPage: React.FC = () => {
                                         <tbody>
                                           {breakdown.orders.map((order) => (
                                             <tr key={order.orderId} className="border-t border-amber-200/60">
-                                              <td className="py-1 pr-4 font-medium text-gray-700 whitespace-nowrap">
+                                              <td className="py-1 pr-4 font-medium text-gray-700 whitespace-nowrap align-top">
                                                 {order.orderNumber}
                                               </td>
-                                              <td className="py-1 pr-4 text-gray-600 whitespace-nowrap">
+                                              <td className="py-1 pr-4 text-gray-600 align-top">
                                                 {order.cancelledAt ? (
-                                                  <span className="text-amber-700">
-                                                    Cancelled {format(new Date(order.cancelledAt), "dd/MM/yyyy")}
-                                                  </span>
+                                                  <div className="max-w-[18rem]">
+                                                    <div className="text-amber-700 whitespace-nowrap">
+                                                      Cancelled {format(new Date(order.cancelledAt), "dd/MM/yyyy")}
+                                                      {formatCancelReason(order.cancelReason) && (
+                                                        <span className="text-amber-900/70">
+                                                          {" "}&middot; {formatCancelReason(order.cancelReason)}
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                    {order.cancellationNote && (
+                                                      <div className="mt-0.5 text-[11px] italic text-gray-500 whitespace-normal break-words">
+                                                        &ldquo;{order.cancellationNote}&rdquo;
+                                                      </div>
+                                                    )}
+                                                  </div>
                                                 ) : (
                                                   <span className="text-gray-400">&mdash;</span>
                                                 )}
                                               </td>
-                                              <td className="py-1 pr-4 text-right text-gray-700">
+                                              <td className="py-1 pr-4 text-right text-gray-700 align-top">
                                                 {formatCurrency(order.amount)}
                                               </td>
-                                              <td className="py-1 text-right">
+                                              <td className="py-1 text-right align-top">
                                                 {order.refunded > 0 ? (
                                                   <span className="text-gray-700">{formatCurrency(order.refunded)}</span>
                                                 ) : order.cancelledAt ? (

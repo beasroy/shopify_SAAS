@@ -22,6 +22,10 @@ const admetricsSchema = new mongoose.Schema({
             orderNumber: { type: String },
             placedAt: { type: Date },
             cancelledAt: { type: Date, default: null },
+            // Shopify's OrderCancelReason enum; null when not cancelled
+            cancelReason: { type: String, default: null },
+            // Optional staff note from the cancellation; null when none was written
+            cancellationNote: { type: String, default: null },
             amount: { type: Number, default: 0 },
             refunded: { type: Number, default: 0 }
         }],

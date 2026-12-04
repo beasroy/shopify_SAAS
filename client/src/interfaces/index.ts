@@ -37,6 +37,10 @@ export interface IBreakdownOrder {
     placedAt: string
     /** null when the order was not cancelled */
     cancelledAt: string | null
+    /** Shopify's OrderCancelReason enum, e.g. CUSTOMER or INVENTORY; null when not cancelled */
+    cancelReason: string | null
+    /** Optional staff note written at cancellation; null when none was written */
+    cancellationNote: string | null
     /** Order value, after the tax adjustment applied during aggregation */
     amount: number
     /** What came off sales for this order (0 when Shopify holds no refund record) */

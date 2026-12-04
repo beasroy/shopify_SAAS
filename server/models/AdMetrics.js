@@ -35,6 +35,11 @@ const admetricsSchema = new mongoose.Schema({
     // Ad platform metrics
     metaSpend: { type: Number, default: 0 }, 
     metaRevenue: { type: Number, default: 0 },
+    // Same two figures restricted to Sales-objective campaigns, the equivalent
+    // of Ads Manager's Objective = Sales filter. Stored alongside the totals
+    // rather than replacing them so the dashboard can switch between the two.
+    metaSalesSpend: { type: Number, default: 0 },
+    metaSalesRevenue: { type: Number, default: 0 },
     googleSpend: { type: Number, default: 0 },
     googleROAS: { type: Number, default: 0 },
     googleSales: { type: Number, default: 0 }, // Purchase conversion value (sales)

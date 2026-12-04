@@ -57,6 +57,8 @@ export const getMetricsbyID = async (req, res) => {
                     totalSales: { $sum: "$totalSales" },
                     refundAmount: { $sum: "$refundAmount" },
                     metaSpend: { $sum: "$metaSpend" },
+                    metaSalesSpend: { $sum: "$metaSalesSpend" },
+                    metaSalesRevenue: { $sum: "$metaSalesRevenue" },
                     googleSpend: { $sum: "$googleSpend" },
                     totalSpend: { $sum: "$totalSpend" },
                     dailyMetrics: {
@@ -69,6 +71,8 @@ export const getMetricsbyID = async (req, res) => {
                             googleSpend: "$googleSpend",
                             totalSpend: "$totalSpend",
                             metaRevenue: "$metaRevenue",
+                            metaSalesSpend: { $ifNull: ["$metaSalesSpend", 0] },
+                            metaSalesRevenue: { $ifNull: ["$metaSalesRevenue", 0] },
                             googleROAS: "$googleROAS",
                             grossROI: "$grossROI",
                             orderCount: { $size: { $ifNull: ["$orders", []] } },
@@ -92,6 +96,8 @@ export const getMetricsbyID = async (req, res) => {
                     totalSales: 1,
                     refundAmount: 1,
                     metaSpend: 1,
+                    metaSalesSpend: 1,
+                    metaSalesRevenue: 1,
                     googleSpend: 1,
                     totalSpend: 1,
                     dailyMetrics: {

@@ -29,6 +29,16 @@ const publishNotification = (channel, data) => {
 const getMetaInsightsEarliestDate = () =>
     moment().subtract(37, 'months').add(1, 'day').startOf('day');
 
+// Objectives that Ads Manager's "Sales" filter covers. OUTCOME_SALES is the
+// current ODAX value; CONVERSIONS and PRODUCT_CATALOG_SALES are the pre-ODAX
+// ones that older campaigns still carry, and all three remain in the API's
+// objective enum.
+export const SALES_CAMPAIGN_OBJECTIVES = new Set([
+    'OUTCOME_SALES',
+    'CONVERSIONS',
+    'PRODUCT_CATALOG_SALES',
+]);
+
 export const monthlyFetchFBAdReport = async (brandId, startDate, endDate) => {
     try {
         // Validate and convert input dates to Moment objects
@@ -88,6 +98,50 @@ export const monthlyFetchFBAdReport = async (brandId, startDate, endDate) => {
         const results = [];
         let currentChunkStart = start.clone();
 
+        // Objective -> is this a "Sales" campaign, as Ads Manager's Objective
+        // filter means it. OUTCOME_SALES is the current (ODAX) value; campaigns
+        // created before that migration still carry the two legacy values, and
+        // this report reaches back 37 months, so all three must count or older
+        // months silently under-report.
+        const campaignObjectiveCache = new Map();
+
+        /**
+         * Resolve the objective of each campaign id, reading the campaign nodes
+         * directly rather than paging /act_X/campaigns: that edge's default set
+         * depends on status, and spend from an archived campaign must still be
+         * attributed. Looks up only ids seen in insights, and only once per run.
+         */
+        const resolveCampaignObjectives = async (campaignIds) => {
+            const unknown = [...new Set(campaignIds)].filter(id => id && !campaignObjectiveCache.has(id));
+            if (unknown.length === 0) return;
+
+            for (let i = 0; i < unknown.length; i += 50) {
+                const slice = unknown.slice(i, i + 50);
+                try {
+                    const { data } = await axios.get('https://graph.facebook.com/v22.0/', {
+                        params: {
+                            ids: slice.join(','),
+                            fields: 'objective',
+                            access_token: accessToken
+                        }
+                    });
+                    for (const id of slice) {
+                        campaignObjectiveCache.set(id, data?.[id]?.objective ?? null);
+                    }
+                } catch (error) {
+                    // A failed lookup must not fail the report. These ids stay
+                    // unresolved, are reported as such below, and are left out
+                    // of the sales totals rather than guessed into them.
+                    console.warn(`Could not resolve objectives for ${slice.length} campaigns:`, error.response?.data?.error?.message || error.message);
+                    for (const id of slice) {
+                        if (!campaignObjectiveCache.has(id)) campaignObjectiveCache.set(id, null);
+                    }
+                }
+            }
+        };
+
+        let unresolvedCampaignSpend = 0;
+
         // Process in chunks of 15 days
         while (currentChunkStart.isSameOrBefore(end)) {
             const chunkEnd = moment.min(
@@ -96,99 +150,140 @@ export const monthlyFetchFBAdReport = async (brandId, startDate, endDate) => {
             );
 
             // Process day by day within the chunk
-            const batchRequests = [];
-            const requestDates = [];
+            let batchRequests = [];
+            let requestDates = [];
             let currentDay = currentChunkStart.clone();
+
+            const flushBatch = async () => {
+                if (batchRequests.length === 0) return;
+
+                const pending = batchRequests;
+                const pendingDates = requestDates;
+                batchRequests = [];
+                requestDates = [];
+
+                let response;
+                try {
+                    response = await axios.post(
+                        'https://graph.facebook.com/v22.0/',
+                        { batch: pending },
+                        {
+                            headers: { 'Content-Type': 'application/json' },
+                            params: { access_token: accessToken }
+                        }
+                    );
+                } catch (batchError) {
+                    console.error('Batch request error:', batchError);
+                    throw batchError;
+                }
+
+                // One row per campaign per day. Collected first so every
+                // objective in the batch is resolved in one round of lookups.
+                const parsed = [];
+
+                response.data?.forEach((res, index) => {
+                    const { accountId, date } = pendingDates[index];
+                    const formattedDate = date.format('YYYY-MM-DD');
+
+                    if (res.code === 200) {
+                        try {
+                            const result = JSON.parse(res.body);
+                            parsed.push({ accountId, formattedDate, rows: result.data || [] });
+                        } catch (parseError) {
+                            console.error(`Error parsing response for ${accountId} on ${formattedDate}:`, parseError);
+                            throw parseError;
+                        }
+                    } else {
+                        let errorBody = res.body;
+                        try {
+                            errorBody = typeof res.body === 'string' ? JSON.parse(res.body) : res.body;
+                        } catch (_) { /* keep raw body */ }
+
+                        const errorCode = errorBody?.error?.code;
+                        // #3018 = date beyond Meta's 37-month lookback — skip day, don't fail whole job
+                        if (errorCode === 3018) {
+                            console.warn(
+                                `Skipping ${accountId} on ${formattedDate}: beyond Meta 37-month lookback`
+                            );
+                            return; // forEach: skip this response, don't fail the batch
+                        }
+
+                        console.error(`Error for account ${accountId} on ${formattedDate}:`, res.body);
+                        throw new Error(`Facebook API error: ${res.body}`);
+                    }
+                });
+
+                await resolveCampaignObjectives(
+                    parsed.flatMap(entry => entry.rows.map(row => row.campaign_id))
+                );
+
+                for (const { accountId, formattedDate, rows } of parsed) {
+                    let spend = 0, revenue = 0, salesSpend = 0, salesRevenue = 0;
+
+                    for (const row of rows) {
+                        const rowSpend = Number.parseFloat(row.spend) || 0;
+                        const rowRevenue = Number.parseFloat(
+                            row.action_values?.find(action => action.action_type === 'purchase')?.value
+                        ) || 0;
+
+                        spend += rowSpend;
+                        revenue += rowRevenue;
+
+                        const objective = campaignObjectiveCache.get(row.campaign_id);
+                        if (objective === null || objective === undefined) {
+                            unresolvedCampaignSpend += rowSpend;
+                        } else if (SALES_CAMPAIGN_OBJECTIVES.has(objective)) {
+                            salesSpend += rowSpend;
+                            salesRevenue += rowRevenue;
+                        }
+                    }
+
+                    results.push({
+                        adAccountId: accountId,
+                        date: formattedDate,
+                        spend: spend.toFixed(2),
+                        revenue: revenue.toFixed(2),
+                        salesSpend: salesSpend.toFixed(2),
+                        salesRevenue: salesRevenue.toFixed(2)
+                    });
+                }
+            };
 
             while (currentDay.isSameOrBefore(chunkEnd)) {
                 const formattedDay = currentDay.format('YYYY-MM-DD');
 
-                // Create batch requests for each account
-                adAccountIds.forEach(accountId => {
-                    const requestUrl = `${accountId}/insights?fields=spend,action_values&time_range={"since":"${formattedDay}","until":"${formattedDay}"}`;
-                    batchRequests.push({ method: 'GET', relative_url: requestUrl });
-                    requestDates.push({ accountId, date: currentDay.clone() });
-                });
+                // Campaign level, so the same call yields both the all-campaign
+                // total (unchanged from before) and the sales-campaign subset.
+                const dayRequests = adAccountIds.map(accountId => ({
+                    method: 'GET',
+                    relative_url: `${accountId}/insights?level=campaign&fields=campaign_id,spend,action_values&time_range={"since":"${formattedDay}","until":"${formattedDay}"}&limit=500`
+                }));
 
-                // Process batch if limit reached or last day
-                if (batchRequests.length >= 50 || currentDay.isSame(chunkEnd)) {
-                    try {
-                        const response = await axios.post(
-                            'https://graph.facebook.com/v22.0/',
-                            { batch: batchRequests },
-                            {
-                                headers: { 'Content-Type': 'application/json' },
-                                params: { access_token: accessToken }
-                            }
-                        );
-
-                        // Process responses
-                        response.data?.forEach((res, index) => {
-                            const { accountId, date } = requestDates[index];
-                            const formattedDate = date.format('YYYY-MM-DD');
-
-                            if (res.code === 200) {
-                                try {
-                                    const result = JSON.parse(res.body);
-                                    const insight = result.data?.[0];
-
-                                    if (insight) {
-                                        // Extract revenue from action_values
-                                        const revenue = insight.action_values?.find((action) => action.action_type === 'purchase')?.value || '0';
-                                        
-                                        results.push({
-                                            adAccountId: accountId,
-                                            date: formattedDate,
-                                            spend: insight.spend || '0',
-                                            revenue: revenue
-                                        });
-                                    } else {
-                                        results.push({
-                                            adAccountId: accountId,
-                                            date: formattedDate,
-                                            spend: '0',
-                                            revenue: '0'
-                                        });
-                                    }
-                                } catch (parseError) {
-                                    console.error(`Error parsing response for ${accountId} on ${formattedDate}:`, parseError);
-                                    throw parseError;
-                                }
-                            } else {
-                                let errorBody = res.body;
-                                try {
-                                    errorBody = typeof res.body === 'string' ? JSON.parse(res.body) : res.body;
-                                } catch (_) { /* keep raw body */ }
-
-                                const errorCode = errorBody?.error?.code;
-                                // #3018 = date beyond Meta's 37-month lookback — skip day, don't fail whole job
-                                if (errorCode === 3018) {
-                                    console.warn(
-                                        `Skipping ${accountId} on ${formattedDate}: beyond Meta 37-month lookback`
-                                    );
-                                    return; // forEach: skip this response, don't fail the batch
-                                }
-
-                                console.error(`Error for account ${accountId} on ${formattedDate}:`, res.body);
-                                throw new Error(`Facebook API error: ${res.body}`);
-                            }
-                        });
-                    } catch (batchError) {
-                        console.error('Batch request error:', batchError);
-                        throw batchError;
-                    }
-
-                    // Reset batch arrays
-                    batchRequests.length = 0;
-                    requestDates.length = 0;
+                // Meta caps a batch at 50, so flush before overshooting rather
+                // than after: appending a day's requests first could exceed it
+                // whenever the per-day count does not divide evenly into 50.
+                if (batchRequests.length + dayRequests.length > 50) {
+                    await flushBatch();
                 }
+
+                batchRequests.push(...dayRequests);
+                requestDates.push(...adAccountIds.map(accountId => ({ accountId, date: currentDay.clone() })));
 
                 currentDay.add(1, 'days');
             }
 
+            await flushBatch();
+
             // Move to next chunk
             currentChunkStart = chunkEnd.clone().add(1, 'days');
         }
+
+        if (unresolvedCampaignSpend > 0) {
+            console.warn(
+                `Meta: ${unresolvedCampaignSpend.toFixed(2)} of spend came from campaigns whose objective could not be resolved; excluded from sales-campaign totals.`
+            );
+        }
+
 
         console.log(`Facebook Ad data processed: ${results.length} dates`);
         console.log(results);
@@ -590,6 +685,8 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                         metricsByDate.set(date, {
                             totalMetaSpend: 0,
                             totalMetaRevenue: 0,
+                            totalMetaSalesSpend: 0,
+                            totalMetaSalesRevenue: 0,
                             googleSpend: 0,
                             googleROAS: 0,
                             googleSales: 0
@@ -614,6 +711,8 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                             metricsByDate.set(date, {
                                 totalMetaSpend: 0,
                                 totalMetaRevenue: 0,
+                                totalMetaSalesSpend: 0,
+                                totalMetaSalesRevenue: 0,
                                 googleSpend: 0,
                                 googleROAS: 0,
                                 googleSales: 0
@@ -634,6 +733,8 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                             metricsByDate.set(date, {
                                 totalMetaSpend: 0,
                                 totalMetaRevenue: 0,
+                                totalMetaSalesSpend: 0,
+                                totalMetaSalesRevenue: 0,
                                 googleSpend: 0,
                                 googleROAS: 0,
                                 googleSales: 0
@@ -643,6 +744,8 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                         const metrics = metricsByDate.get(date);
                         metrics.totalMetaSpend += parseFloat(spend) || 0;
                         metrics.totalMetaRevenue += parseFloat(revenue) || 0;
+                        metrics.totalMetaSalesSpend += parseFloat(account.salesSpend) || 0;
+                        metrics.totalMetaSalesRevenue += parseFloat(account.salesRevenue) || 0;
                     }
 
                     // Create entries for bulk write
@@ -735,7 +838,7 @@ const createMetricsEntry = (brandId, date, metrics, shopifyData) => {
         shopifyData
     });
 
-    const { totalMetaSpend, totalMetaRevenue, googleSpend, googleROAS, googleSales } = metrics;
+    const { totalMetaSpend, totalMetaRevenue, totalMetaSalesSpend = 0, totalMetaSalesRevenue = 0, googleSpend, googleROAS, googleSales } = metrics;
     const { totalSales, refundAmount, codOrderCount = 0, prepaidOrderCount = 0, orders = [] } = shopifyData;
 
     const metaSpend = Number.parseFloat(totalMetaSpend.toFixed(2));
@@ -751,6 +854,8 @@ const createMetricsEntry = (brandId, date, metrics, shopifyData) => {
         date: new Date(date), // Ensure UTC date
         metaSpend,
         metaRevenue,
+        metaSalesSpend: Number.parseFloat(totalMetaSalesSpend.toFixed(2)),
+        metaSalesRevenue: Number.parseFloat(totalMetaSalesRevenue.toFixed(2)),
         googleSpend,
         googleROAS,
         googleSales,
@@ -1249,10 +1354,14 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                     const dateFbData = fbData.filter(entry => entry.date === dateStr);
                     let newMetaSpend = 0;
                     let newMetaRevenue = 0;
+                    let newMetaSalesSpend = 0;
+                    let newMetaSalesRevenue = 0;
 
                     dateFbData.forEach(entry => {
                         newMetaSpend += parseFloat(entry.spend) || 0;
                         newMetaRevenue += parseFloat(entry.revenue) || 0;
+                        newMetaSalesSpend += parseFloat(entry.salesSpend) || 0;
+                        newMetaSalesRevenue += parseFloat(entry.salesRevenue) || 0;
                     });
 
                     // Get Google data for this date
@@ -1266,6 +1375,8 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                         ...existingMetric.toObject(),
                         metaSpend: (existingMetric.metaSpend || 0) + newMetaSpend,
                         metaRevenue: (existingMetric.metaRevenue || 0) + newMetaRevenue,
+                        metaSalesSpend: (existingMetric.metaSalesSpend || 0) + newMetaSalesSpend,
+                        metaSalesRevenue: (existingMetric.metaSalesRevenue || 0) + newMetaSalesRevenue,
                         googleSpend: (existingMetric.googleSpend || 0) + newGoogleSpend,
                         googleROAS: (existingMetric.googleROAS || 0) + newGoogleROAS,
                         googleSales: (existingMetric.googleSales || 0) + newGoogleSales
@@ -1296,6 +1407,8 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
                             $set: {
                                 metaSpend: metric.metaSpend,
                                 metaRevenue: metric.metaRevenue,
+                                metaSalesSpend: metric.metaSalesSpend,
+                                metaSalesRevenue: metric.metaSalesRevenue,
                                 googleSpend: metric.googleSpend,
                                 googleROAS: metric.googleROAS,
                                 googleSales: metric.googleSales,

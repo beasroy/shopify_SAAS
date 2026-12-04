@@ -798,6 +798,7 @@ export const ExcelMetricsPage: React.FC = () => {
   const dateTo = useSelector((state: RootState) => state.date.to)
   const [expandedMonths, setExpandedMonths] = useState<string[]>([])
   const [expandedDays, setExpandedDays] = useState<string[]>([])
+  const [salesCampaignsOnly, setSalesCampaignsOnly] = useState(false)
   const [breakdowns, setBreakdowns] = useState<Record<string, IDailyOrderBreakdown>>({})
   const [breakdownLoading, setBreakdownLoading] = useState<string[]>([])
   const [breakdownErrors, setBreakdownErrors] = useState<Record<string, string>>({})
@@ -955,32 +956,66 @@ export const ExcelMetricsPage: React.FC = () => {
     const safeDivide = (numerator: number, denominator: number) => (denominator ? numerator / denominator : 0)
 
     return metricsData.map((monthData: IMonthlyAggregate) => {
-      const processedDailyMetrics = monthData.dailyMetrics.map((daily) => ({
-        ...daily,
-        metaROAS: safeDivide(daily.metaRevenue, daily.metaSpend),
-        googleSales: (daily.googleSpend) * (daily.googleROAS),
-        adSales: (daily.totalSpend) * (daily.grossROI || 0),
-        ROI: safeDivide(daily.totalSales, daily.totalSpend),
-      }))
+      const processedDailyMetrics = monthData.dailyMetrics.map((daily) => {
+        const googleSales = (daily.googleSpend) * (daily.googleROAS)
+
+        if (!salesCampaignsOnly) {
+          return {
+            ...daily,
+            metaROAS: safeDivide(daily.metaRevenue, daily.metaSpend),
+            googleSales,
+            adSales: (daily.totalSpend) * (daily.grossROI || 0),
+            ROI: safeDivide(daily.totalSales, daily.totalSpend),
+          }
+        }
+
+        // Sales-objective campaigns only. Meta's two figures narrow, so
+        // everything derived from Meta spend is recomputed rather than reused:
+        // the stored grossROI and totalSpend were calculated across all
+        // campaigns and would be wrong against a narrowed spend.
+        const metaSpend = daily.metaSalesSpend ?? 0
+        const metaRevenue = daily.metaSalesRevenue ?? 0
+        const totalSpend = metaSpend + (daily.googleSpend || 0)
+        const adSales = metaRevenue + googleSales
+
+        return {
+          ...daily,
+          metaSpend,
+          metaRevenue,
+          totalSpend,
+          googleSales,
+          adSales,
+          metaROAS: safeDivide(metaRevenue, metaSpend),
+          grossROI: safeDivide(adSales, totalSpend),
+          ROI: safeDivide(daily.totalSales, totalSpend),
+        }
+      })
 
       const metaSales = processedDailyMetrics.reduce((sum, daily) => sum + (daily.metaRevenue || 0), 0)
       const googleSales = processedDailyMetrics.reduce((sum, daily) => sum + daily.googleSales, 0)
       const totalAdSales = metaSales + googleSales || 0
 
+      const metaSpend = salesCampaignsOnly ? (monthData.metaSalesSpend ?? 0) : monthData.metaSpend
+      const totalSpend = salesCampaignsOnly
+        ? metaSpend + (monthData.googleSpend || 0)
+        : monthData.totalSpend
+
       return {
         ...monthData,
+        metaSpend,
+        totalSpend,
         metaSales,
         googleSales,
         totalAdSales,
-        metaROAS: safeDivide(metaSales, monthData.metaSpend),
+        metaROAS: safeDivide(metaSales, metaSpend),
         googleROAS: safeDivide(googleSales, monthData.googleSpend),
-        grossROI: safeDivide(totalAdSales, monthData.totalSpend),
-        netROI: safeDivide(monthData.shopifySales, monthData.totalSpend),
-        ROI: safeDivide(monthData.totalSales, monthData.totalSpend),
+        grossROI: safeDivide(totalAdSales, totalSpend),
+        netROI: safeDivide(monthData.shopifySales, totalSpend),
+        ROI: safeDivide(monthData.totalSales, totalSpend),
         dailyMetrics: processedDailyMetrics,
       }
     })
-  }, [metricsData])
+  }, [metricsData, salesCampaignsOnly])
 
   useMemo(() => {
     if (!processedData.length) return null
@@ -1041,10 +1076,27 @@ export const ExcelMetricsPage: React.FC = () => {
                   colSpan={3}
                   isFirstInSection={true}
                 />
-                <TooltipHeader title="Meta + Google" tooltip="Meta + Google" colSpan={3} isFirstInSection={true} />
                 <TooltipHeader
-                  title="Meta (Facebook & Instagram Ads)"
-                  tooltip="Meta Metrics"
+                  title={salesCampaignsOnly ? "Meta (Sales) + Google" : "Meta + Google"}
+                  tooltip={
+                    salesCampaignsOnly
+                      ? "Meta restricted to Sales-objective campaigns, combined with all Google Ads campaigns"
+                      : "Meta + Google"
+                  }
+                  colSpan={3}
+                  isFirstInSection={true}
+                />
+                <TooltipHeader
+                  title={
+                    salesCampaignsOnly
+                      ? "Meta \u2014 Sales campaigns only"
+                      : "Meta (Facebook & Instagram Ads)"
+                  }
+                  tooltip={
+                    salesCampaignsOnly
+                      ? "Only campaigns whose objective is Sales (OUTCOME_SALES, and the pre-ODAX CONVERSIONS and PRODUCT_CATALOG_SALES)"
+                      : "Meta Metrics"
+                  }
                   colSpan={3}
                   isFirstInSection={true}
                 />
@@ -1517,6 +1569,35 @@ export const ExcelMetricsPage: React.FC = () => {
 
                 {/* Right: controls — wraps on very small screens */}
                 <div className="flex flex-row flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={salesCampaignsOnly}
+                    onClick={() => setSalesCampaignsOnly((prev) => !prev)}
+                    title="Restrict the Meta columns to campaigns with the Sales objective, as the Objective filter does in Ads Manager. Google Ads is unaffected."
+                    className={`
+                      flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors flex-shrink-0
+                      ${salesCampaignsOnly
+                        ? "border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
+                        : "border-gray-200 bg-white text-gray-600 hover:bg-slate-50"}
+                    `}
+                  >
+                    <span
+                      className={`
+                        relative inline-flex h-3.5 w-6 flex-shrink-0 items-center rounded-full transition-colors
+                        ${salesCampaignsOnly ? "bg-blue-500" : "bg-gray-300"}
+                      `}
+                    >
+                      <span
+                        className={`
+                          inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform
+                          ${salesCampaignsOnly ? "translate-x-3" : "translate-x-0.5"}
+                        `}
+                      />
+                    </span>
+                    <span className="hidden sm:block whitespace-nowrap">Meta: Sales campaigns only</span>
+                    <span className="sm:hidden whitespace-nowrap">Sales only</span>
+                  </button>
                   <div className="flex-1 min-w-0">
                     <DatePickerWithRange
                       defaultDate={{

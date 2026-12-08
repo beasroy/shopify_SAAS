@@ -3,6 +3,7 @@ import AdMetrics from '../models/AdMetrics.js';
 import Brand from '../models/Brands.js';
 import moment from 'moment-timezone';
 import axios from 'axios';
+import { getValidShopifyToken } from './shopifyTokens.js';
 
 
 export const calculateRefundAmount = (refundPayload) => {
@@ -65,7 +66,7 @@ async function fetchAndCreateOrder(brandId, orderId) {
     }
 
     const shopName = brand.shopifyAccount?.shopName;
-    const accessToken = brand.shopifyAccount?.shopifyAccessToken;
+    const accessToken = await getValidShopifyToken(brand);
 
     if (!shopName || !accessToken) {
       throw new Error(`Shopify credentials missing for brand ${brandId}`);

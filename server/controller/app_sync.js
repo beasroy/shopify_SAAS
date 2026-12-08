@@ -33,8 +33,19 @@ export const app_sync = async (req, res) => {
     let brand = await Brand.findOne({ 'shopifyAccount.shopName': shopifyDomain });
     
     if (brand) {
-      brand.shopifyAccount.shopifyAccessToken = shopifyAccessToken;
-      await brand.save();
+      // A token supplied from outside carries no refresh token. Drop any expiry
+      // metadata left over from a previous pair so it isn't read as belonging to
+      // this one - getValidShopifyToken will upgrade it to an expiring pair on
+      // first use.
+      if (brand.shopifyAccount.shopifyAccessToken !== shopifyAccessToken) {
+        brand.shopifyAccount.shopifyAccessToken = shopifyAccessToken;
+        brand.shopifyAccount.shopifyRefreshToken = undefined;
+        brand.shopifyAccount.accessTokenExpiresAt = undefined;
+        brand.shopifyAccount.refreshTokenExpiresAt = undefined;
+        brand.shopifyAccount.tokenType = 'permanent';
+        brand.shopifyAccount.needsReauth = false;
+        await brand.save();
+      }
       
       if (!user.brands.includes(brand._id.toString())) {
         user.brands.push(brand._id);

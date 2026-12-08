@@ -9,6 +9,7 @@ import { verifyAuth } from '../middleware/verifyAuth.js';
 import { metricsQueue } from '../config/redis.js';
 import { connection as redisConnection } from '../config/redis.js';
 import crypto from 'crypto';
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 
 const router = express.Router();
 
@@ -206,7 +207,7 @@ router.post('/monthly', async (req, res) => {
       });
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       return res.status(400).json({
         success: false,

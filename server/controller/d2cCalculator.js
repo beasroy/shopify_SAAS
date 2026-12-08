@@ -5,10 +5,11 @@ import moment from 'moment-timezone';
 import D2CCalculator from '../models/D2CCalculator.js';
 import axios from 'axios';
 import { calculateMonthlyAOV } from './shopify.js';
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 
 
 const fetchTotalRevenue = async (brand, startDate, endDate) => {
-  const access_token = brand.shopifyAccount?.shopifyAccessToken;
+  const access_token = await getValidShopifyToken(brand);
   if (!access_token) {
     throw new Error('Access token is missing or invalid.');
   }

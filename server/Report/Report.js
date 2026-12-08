@@ -18,6 +18,7 @@ import {
   storeOrderData
 } from './MonthlyReportGraphQL.js';
 import Product from '../models/Product.js';
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 
 
 
@@ -28,7 +29,7 @@ export const fetchTotalSales = async (brandId) => {
     console.log('Fetching yesterday\'s orders using GraphQL...');
     const brand = await Brand.findById(brandId);
     if (!brand) throw new Error('Brand not found.');
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) throw new Error('Access token is missing or invalid.');
     const shopName = brand.shopifyAccount?.shopName;
     if (!shopName) throw new Error('Shop name is missing or invalid.');
@@ -858,9 +859,15 @@ export async function syncAllBrandProducts() {
 
   for (const brand of brands) {
     try {
+      const accessToken = await getValidShopifyToken(brand);
+      if (!accessToken) {
+        console.warn(`Skipping ${brand.name}: no usable Shopify token`);
+        continue;
+      }
+
       const products = await fetchShopifyProducts(
         brand.shopifyAccount.shopName,
-        brand.shopifyAccount.shopifyAccessToken
+        accessToken
       );
 
       const bulkOps = [];

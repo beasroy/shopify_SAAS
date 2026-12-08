@@ -1,4 +1,5 @@
 
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 import Shopify from 'shopify-api-node'
 import Brand from '../models/Brands.js';
 import AdMetrics from '../models/AdMetrics.js';
@@ -41,7 +42,7 @@ export const calculateMonthlyAOV = async (brandId, startDate, endDate) => {
       throw new Error('Brand not found.');
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       throw new Error('Access token is missing or invalid.');
     }
@@ -356,7 +357,7 @@ export const getMonthlyPaymentOrders = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Brand not found' });
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       return res.status(400).json({ success: false, error: 'Access token is missing or invalid' });
     }
@@ -584,7 +585,7 @@ export const getTotalRevenue = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Brand not found.' });
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       return res.status(403).json({
         success: false,
@@ -743,7 +744,7 @@ export const testGraphQLOrders = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Brand not found' });
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       return res.status(400).json({ success: false, error: 'Access token is missing or invalid' });
     }
@@ -1011,7 +1012,7 @@ export const syncCustomers = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Brand not found' });
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       return res.status(400).json({ success: false, error: 'Access token is missing or invalid' });
     }
@@ -1550,7 +1551,7 @@ export const getFullRefundDetails = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Brand not found' });
     }
 
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) {
       return res.status(400).json({ success: false, error: 'Shopify access token is missing' });
     }
@@ -1815,7 +1816,7 @@ export const calculateMonthlyReturningCustomers = async (brandId, startDate, end
     if (!brand) throw new Error('Brand not found');
 
     const shopName = brand.shopifyAccount.shopName;
-    const accessToken = brand.shopifyAccount.shopifyAccessToken;
+    const accessToken = await getValidShopifyToken(brand);
     const apiVersion = '2024-04';
     const storeTimezone = 'Asia/Kolkata';
 
@@ -2099,7 +2100,7 @@ export const getLiveSalesBreakdown = async (req, res) => {
     }
 
     const shopName = brand.shopifyAccount?.shopName;
-    const accessToken = brand.shopifyAccount?.shopifyAccessToken;
+    const accessToken = await getValidShopifyToken(brand);
     if (!shopName || !accessToken) {
       return res.status(400).json({
         success: false,

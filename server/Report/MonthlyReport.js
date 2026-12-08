@@ -8,6 +8,7 @@ import moment from 'moment-timezone';
 import { monthlyFetchTotalSalesGraphQL } from './MonthlyReportGraphQL.js';
 import { createRedisConnection } from '../config/redis.js';
 import {   getRefundsForDateRange } from '../utils/refundHelpers.js';
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 config();
 
 // Redis publisher for notifications
@@ -631,11 +632,12 @@ export const monthlyAddReportData = async (brandId, startDate, endDate) => {
                     let storeTimezone = 'UTC';
                     try {
                         const cleanShopName = brand.shopifyAccount?.shopName?.replace(/^https?:\/\//, '').replace(/\/$/, '');
-                        if (cleanShopName && brand.shopifyAccount?.shopifyAccessToken) {
+                        const shopifyToken = await getValidShopifyToken(brand);
+                        if (cleanShopName && shopifyToken) {
                             const shopResponse = await axios.get(
                                 `https://${cleanShopName}/admin/api/2024-04/shop.json`,
                                 {
-                                    headers: { 'X-Shopify-Access-Token': brand.shopifyAccount.shopifyAccessToken },
+                                    headers: { 'X-Shopify-Access-Token': shopifyToken },
                                     timeout: 30000,
                                 }
                             );
@@ -1166,11 +1168,12 @@ export const calculateMetricsForNewAdditions = async (brandId, userId, newAdditi
             let storeTimezone = 'UTC';
             try {
                 const cleanShopName = brand.shopifyAccount?.shopName?.replace(/^https?:\/\//, '').replace(/\/$/, '');
-                if (cleanShopName && brand.shopifyAccount?.shopifyAccessToken) {
+                const shopifyToken = await getValidShopifyToken(brand);
+                if (cleanShopName && shopifyToken) {
                     const shopResponse = await axios.get(
                         `https://${cleanShopName}/admin/api/2024-04/shop.json`,
                         {
-                            headers: { 'X-Shopify-Access-Token': brand.shopifyAccount.shopifyAccessToken },
+                            headers: { 'X-Shopify-Access-Token': shopifyToken },
                             timeout: 30000,
                         }
                     );

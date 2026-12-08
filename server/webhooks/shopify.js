@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import axios from 'axios';
 
 import { config } from "dotenv";
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 
 
 config();
@@ -271,7 +272,11 @@ export const subscriptionUpdate = async (req, res) => {
       return;
     }
 
-    const accessToken = brand.shopifyAccount.shopifyAccessToken;
+    const accessToken = await getValidShopifyToken(brand);
+    if (!accessToken) {
+      console.error(`No usable Shopify token for shop: ${shopName}`);
+      return;
+    }
 
     const fullDetails = await fetchSubscriptionDetails(shopName, accessToken, subscription.admin_graphql_api_id);
 

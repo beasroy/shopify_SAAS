@@ -8,6 +8,7 @@ import axios from "axios";
 import { metricsQueue } from "../config/redis.js";
 import { getIO } from "../config/socket.js";
 import { backfillInstagramMetrics } from "../Report/InstagramReport.js";
+import { claimPendingTokens } from "../utils/shopifyTokens.js";
 
 const fetchShopifyPrimaryDomain = async (shopName, accessToken) => {
   if (!shopName || !accessToken) return null;
@@ -30,6 +31,11 @@ export const addBrands = async (req, res) => {
 
   try {
     if (shopifyAccount && shopifyAccount.shopName && shopifyAccount.shopifyAccessToken) {
+      // The OAuth callback parked the refresh token server-side (it is never sent
+      // through the browser). Attach it to the brand being created.
+      const pending = await claimPendingTokens(shopifyAccount.shopName, shopifyAccount.shopifyAccessToken);
+      if (pending) Object.assign(shopifyAccount, pending);
+
       const domain = await fetchShopifyPrimaryDomain(shopifyAccount.shopName, shopifyAccount.shopifyAccessToken);
       if (domain) {
         shopifyAccount.primaryDomain = domain;
@@ -233,6 +239,9 @@ export const updateBrands = async (req, res) => {
         console.log(`New store detected: ${newShopName}`);
 
         if (shopifyAccount.shopifyAccessToken) {
+          const pending = await claimPendingTokens(newShopName, shopifyAccount.shopifyAccessToken);
+          if (pending) Object.assign(shopifyAccount, pending);
+
           const domain = await fetchShopifyPrimaryDomain(newShopName, shopifyAccount.shopifyAccessToken);
           if (domain) {
             shopifyAccount.primaryDomain = domain;

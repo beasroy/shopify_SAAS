@@ -8,6 +8,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import logger from '../utils/logger.js';
+import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 config();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -942,7 +943,7 @@ export const monthlyFetchTotalSalesGraphQL = async (brandId, startDate, endDate)
     const brand = await Brand.findById(brandId);
     if (!brand) throw new Error('Brand not found.');
     
-    const access_token = brand.shopifyAccount?.shopifyAccessToken;
+    const access_token = await getValidShopifyToken(brand);
     if (!access_token) throw new Error('Access token is missing or invalid.');
     
     const shopName = brand.shopifyAccount?.shopName;

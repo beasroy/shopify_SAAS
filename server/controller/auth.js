@@ -11,6 +11,7 @@ import { registerWebhooks } from "../webhooks/shopify.js";
 import { metricsQueue } from "../config/redis.js";
 import { invalidateAccountCache } from "./brandSetup.js";
 import { isUsableToken } from "../utils/tokenUtils.js";
+import { shopifyTokenFields, stashPendingTokens } from "../utils/shopifyTokens.js";
 
 config();
 
@@ -836,13 +837,17 @@ export const handleShopifyCallback = async (req, res) => {
   }
 
   try {
-    // Step 1: Exchange code for access token
+    // Step 1: Exchange code for access token.
+    // expiring=1 asks Shopify for an expiring offline token (access token +
+    // rotating 90-day refresh token). Permanent tokens stop working on the
+    // Admin API from April 1 2027. See utils/shopifyTokens.js.
     const tokenResponse = await axios.post(
       `https://${shop}/admin/oauth/access_token`,
       {
         client_id: clientId,
         client_secret: clientSecret,
         code: code,
+        expiring: 1,
       },
     );
 
@@ -850,6 +855,7 @@ export const handleShopifyCallback = async (req, res) => {
     if (!accessToken) {
       return res.status(500).json({ error: "Failed to obtain access token" });
     }
+    const tokenFields = shopifyTokenFields(tokenResponse.data);
 
     // Step 2: Fetch shop details
     const shopResponse = await axios.get(
@@ -893,7 +899,7 @@ export const handleShopifyCallback = async (req, res) => {
     let brand = await Brand.findOne({ "shopifyAccount.shopName": shop });
 
     if (brand) {
-      brand.shopifyAccount.shopifyAccessToken = accessToken;
+      Object.assign(brand.shopifyAccount, tokenFields);
       brand.shopifyAccount.shopId = shopId;
       brand.shopifyAccount.currency = storeCurrency;
       await brand.save();
@@ -916,9 +922,9 @@ export const handleShopifyCallback = async (req, res) => {
         name: shopName,
         shopifyAccount: {
           shopName: shop,
-          shopifyAccessToken: accessToken,
           shopId: shopId,
           currency: storeCurrency,
+          ...tokenFields,
         },
       });
       await brand.save();
@@ -1027,13 +1033,15 @@ export const handleShopifyBrandSetupCallback = async (req, res) => {
   }
 
   try {
-    // Step 1: Exchange code for access token
+    // Step 1: Exchange code for access token (expiring=1, see the note above
+    // in handleShopifyCallback and utils/shopifyTokens.js).
     const tokenResponse = await axios.post(
       `https://${shop}/admin/oauth/access_token`,
       {
         client_id: clientId,
         client_secret: clientSecret,
         code: code,
+        expiring: 1,
       },
     );
 
@@ -1041,6 +1049,7 @@ export const handleShopifyBrandSetupCallback = async (req, res) => {
     if (!accessToken) {
       return res.status(500).json({ error: "Failed to obtain access token" });
     }
+    const tokenFields = shopifyTokenFields(tokenResponse.data);
 
     // Step 2: Fetch shop details to get shop name
     const shopResponse = await axios.get(
@@ -1071,18 +1080,20 @@ export const handleShopifyBrandSetupCallback = async (req, res) => {
 
       if (brandId && userId) {
         try {
+          // Dotted paths, not a whole-subdocument $set: replacing shopifyAccount
+          // wholesale would drop primaryDomain and the refresh-token fields.
+          const shopifyAccountUpdate = {
+            'shopifyAccount.shopName': shop, // store domain, used by webhooks/reporting
+            'shopifyAccount.shopId': Number(shopId),
+            'shopifyAccount.currency': storeCurrency,
+          };
+          for (const [key, value] of Object.entries(tokenFields)) {
+            shopifyAccountUpdate[`shopifyAccount.${key}`] = value;
+          }
+
           const updatedBrand = await Brand.findByIdAndUpdate(
             brandId,
-            {
-              $set: {
-                shopifyAccount: {
-                  shopName: shop, // store domain, used by webhooks/reporting
-                  shopifyAccessToken: accessToken,
-                  shopId: Number(shopId),
-                  currency: storeCurrency,
-                },
-              },
-            },
+            { $set: shopifyAccountUpdate },
             { new: true, runValidators: true },
           );
 
@@ -1132,6 +1143,11 @@ export const handleShopifyBrandSetupCallback = async (req, res) => {
       process.env.NODE_ENV === "production"
         ? "https://parallels.messold.com/brand-setup"
         : "http://localhost:5173/brand-setup";
+
+    // No brand exists yet - the user is about to create one in the setup form.
+    // Park the refresh token server-side so it is not exposed in the redirect;
+    // addBrands/updateBrand claim it when the brand is saved.
+    await stashPendingTokens(shop, tokenResponse.data);
 
     const redirectUrl = `${clientURL}?access_token=${encodeURIComponent(accessToken)}&shop_name=${encodeURIComponent(shopName)}&shop=${encodeURIComponent(shop)}`;
 

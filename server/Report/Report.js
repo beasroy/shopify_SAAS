@@ -15,9 +15,11 @@ import {
   convertGraphQLOrderToRESTFormat,
   calculateGrossSalesAndTaxes,
   calculateRefundAmount,
-  storeOrderData
+  storeOrderData,
+  processOrderForDay
 } from './MonthlyReportGraphQL.js';
 import Product from '../models/Product.js';
+import { SALES_CAMPAIGN_OBJECTIVES } from './metaObjectives.js';
 import { getValidShopifyToken } from '../utils/shopifyTokens.js';
 
 
@@ -65,14 +67,23 @@ export const fetchTotalSales = async (brandId) => {
 
     // Prepare sales map for yesterday
     const dateStr = yesterday.format('YYYY-MM-DD');
-    const yesterdaySales = {
-      date: dateStr,
-      grossSales: 0,
-      totalPrice: 0,
-      refundAmount: 0,
-      orderCount: 0,
-      codOrderCount: 0,
-      prepaidOrderCount: 0,
+    // Same accumulator shape processOrderForDay fills for the monthly report,
+    // so the daily cron and a monthly re-run produce identical day documents.
+    const dailySalesMap = {
+      [dateStr]: {
+        date: dateStr,
+        grossSales: 0,
+        totalTaxes: 0,
+        discountAmount: 0,
+        subtotalPrice: 0,
+        totalPrice: 0,
+        refundAmount: 0,
+        orderCount: 0,
+        cancelledOrderCount: 0,
+        codOrderCount: 0,
+        prepaidOrderCount: 0,
+        orders: []
+      }
     };
 
     // Calculate time range ONCE outside the loop to ensure consistency
@@ -90,6 +101,50 @@ export const fetchTotalSales = async (brandId) => {
     let pageCount = 0;
     let totalOrdersFetched = 0;
 
+    /**
+     * One order-processing path for both the first attempt and the retry. The
+     * two used to carry separate copies of the arithmetic, which is how they
+     * drifted from the monthly report. Delegating to processOrderForDay means
+     * the nightly run and a monthly re-run of the same date agree on every
+     * figure, the per-order breakdown included.
+     */
+    const processEdges = async (edges) => {
+      for (const edge of edges) {
+        const graphQLOrder = edge.node;
+        const orderId = Number.parseInt(graphQLOrder.legacyResourceId, 10);
+
+        if (seenOrderIds.has(orderId)) {
+          console.log(`⚠️  Duplicate order detected: ${orderId}. Skipping.`);
+          continue;
+        }
+        seenOrderIds.add(orderId);
+        totalOrdersFetched++;
+
+        // processOrderForDay guards test orders too; this keeps the log line.
+        if (graphQLOrder.test) {
+          console.log(`⏭️  Skipping test order: ${orderId}`);
+          continue;
+        }
+
+        const order = convertGraphQLOrderToRESTFormat(graphQLOrder);
+
+        // The query is bounded, but an order landing on another date would be
+        // dropped by processOrderForDay for want of an accumulator key, so
+        // report it rather than lose it silently.
+        const orderDate = moment.tz(order.created_at, storeTimezone).format('YYYY-MM-DD');
+        if (orderDate !== dateStr) {
+          console.log(`⚠️  Order ${orderId} created on ${orderDate} (expected ${dateStr}) - skipping.`);
+          continue;
+        }
+
+        try {
+          await processOrderForDay(order, dailySalesMap, storeTimezone, brandId);
+        } catch (error) {
+          console.error(`Error processing order ${order.id}:`, error);
+        }
+      }
+    };
+
     while (hasNextPage) {
       pageCount++;
       const variables = {
@@ -106,84 +161,7 @@ export const fetchTotalSales = async (brandId) => {
           break;
         }
 
-        // Process orders
-        for (const edge of data.orders.edges) {
-          const graphQLOrder = edge.node;
-          const orderId = Number.parseInt(graphQLOrder.legacyResourceId, 10);
-
-          // Check for duplicates FIRST (before any other processing)
-          if (seenOrderIds.has(orderId)) {
-            console.log(`⚠️  Duplicate order detected: ${orderId} (Page ${pageCount}). Skipping.`);
-            continue;
-          }
-          seenOrderIds.add(orderId);
-          totalOrdersFetched++;
-
-          // Skip test orders
-          if (graphQLOrder.test) {
-            console.log(`⏭️  Skipping test order: ${orderId}`);
-            continue;
-          }
-
-          // Convert GraphQL order to REST-like format
-          const order = convertGraphQLOrderToRESTFormat(graphQLOrder);
-
-          // Validate that the order was actually created on yesterday in the store's timezone
-          // This prevents counting orders from other days due to timezone edge cases
-          const orderCreatedAt = moment.tz(order.created_at, storeTimezone);
-          const orderDate = orderCreatedAt.format('YYYY-MM-DD');
-
-          if (orderDate !== dateStr) {
-            console.log(`⚠️  Order ${orderId} created on ${orderDate} (expected ${dateStr}) - skipping. This may indicate a timezone issue.`);
-            continue;
-          }
-
-          // Calculate gross sales and taxes
-          const hasRefunds = order.refunds && Array.isArray(order.refunds) && order.refunds.length > 0;
-          const { grossSales , totalTaxes } = calculateGrossSalesAndTaxes(order, hasRefunds);
-          
-          // Calculate refund amount
-          const { refundAmount, refundCount } = calculateRefundAmount(order);
-
-          // Get total price from order
-          let totalPrice = Number(order.total_price || 0);
-          const taxesIncluded = order.taxes_included;
-          if (!taxesIncluded) {
-            totalPrice = totalPrice + totalTaxes;
-          }
-          
-          // Track payment gateway types (COD and Prepaid)
-          const paymentGateways = order.payment_gateway_names || [];
-          const isCOD = paymentGateways.some(gateway =>
-            gateway && (gateway.toLowerCase().includes('cod') ||
-              gateway.toLowerCase().includes('cash on delivery') ||
-              gateway.toLowerCase().includes('cash_on_delivery'))
-          );
-          const isPrepaid = !isCOD && paymentGateways.length > 0;
-          
-          // Store order data
-          try {
-            await storeOrderData(brandId, order, totalPrice, refundAmount, refundCount);
-            
-          } catch (error) {
-            console.error(`Error storing order data info for order ${order.id}:`, error);
-          }
-
-          // Accumulate sales data
-          yesterdaySales.grossSales += grossSales;
-          yesterdaySales.totalPrice += totalPrice;
-          yesterdaySales.refundAmount += refundAmount;
-          yesterdaySales.orderCount++;
-
-          // Track COD and prepaid orders (only count non-cancelled orders)
-          if (!order.cancelled_at) {
-            if (isCOD) {
-              yesterdaySales.codOrderCount++;
-            } else if (isPrepaid) {
-              yesterdaySales.prepaidOrderCount++;
-            }
-          }
-        }
+        await processEdges(data.orders.edges);
 
         // Check pagination
         hasNextPage = data.orders.pageInfo.hasNextPage;
@@ -214,77 +192,7 @@ export const fetchTotalSales = async (brandId) => {
             if (retryData?.orders?.edges && retryData.orders.edges.length > 0) {
               console.log(`✅ Retry successful for page ${pageCount}`);
 
-              // Process retried orders
-              for (const edge of retryData.orders.edges) {
-                const graphQLOrder = edge.node;
-                const orderId = Number.parseInt(graphQLOrder.legacyResourceId, 10);
-
-                // Check for duplicates
-                if (seenOrderIds.has(orderId)) {
-                  console.log(`⚠️  Duplicate order detected in retry: ${orderId}. Skipping.`);
-                  continue;
-                }
-                seenOrderIds.add(orderId);
-                totalOrdersFetched++;
-
-                // Skip test orders
-                if (graphQLOrder.test) {
-                  continue;
-                }
-
-                // Convert GraphQL order to REST-like format
-                const order = convertGraphQLOrderToRESTFormat(graphQLOrder);
-
-                // Validate that the order was actually created on yesterday in the store's timezone
-                const orderCreatedAt = moment.tz(order.created_at, storeTimezone);
-                const orderDate = orderCreatedAt.format('YYYY-MM-DD');
-
-                if (orderDate !== dateStr) {
-                  console.log(`⚠️  Order ${orderId} created on ${orderDate} (expected ${dateStr}) - skipping in retry.`);
-                  continue;
-                }
-
-                // Calculate gross sales and taxes
-                const hasRefunds = order.refunds && Array.isArray(order.refunds) && order.refunds.length > 0;
-                const { grossSales , totalTaxes } = calculateGrossSalesAndTaxes(order, hasRefunds);
-                
-                // Calculate refund amount
-                const { refundAmount, refundCount } = calculateRefundAmount(order);
-
-                // Get total price from order
-                let totalPrice = Number(order.total_price || 0);
-                const taxesIncluded = order.taxes_included;
-                if (!taxesIncluded) {
-                  totalPrice = totalPrice + totalTaxes;
-                }
-                
-                // Track payment gateway types (COD and Prepaid)
-                const paymentGateways = order.payment_gateway_names || [];
-                const isCOD = paymentGateways.some(gateway =>
-                  gateway && (gateway.toLowerCase().includes('cod') ||
-                    gateway.toLowerCase().includes('cash on delivery') ||
-                    gateway.toLowerCase().includes('cash_on_delivery'))
-                );
-                const isPrepaid = !isCOD && paymentGateways.length > 0;
-
-
-                await storeOrderData(brandId, order, totalPrice, refundAmount, refundCount);
-                
-                // Accumulate sales data
-                yesterdaySales.grossSales += grossSales;
-                yesterdaySales.totalPrice += totalPrice;
-                yesterdaySales.refundAmount += refundAmount;
-                yesterdaySales.orderCount++;
-
-                // Track COD and prepaid orders (only count non-cancelled orders)
-                if (!order.cancelled_at) {
-                  if (isCOD) {
-                    yesterdaySales.codOrderCount++;
-                  } else if (isPrepaid) {
-                    yesterdaySales.prepaidOrderCount++;
-                  }
-                }
-              }
+              await processEdges(retryData.orders.edges);
 
               // Update pagination after successful retry
               hasNextPage = retryData.orders.pageInfo.hasNextPage;
@@ -301,20 +209,24 @@ export const fetchTotalSales = async (brandId) => {
         throw error;
       }
     }
-    console.log(yesterdaySales);
-    console.log(`✅ Completed fetching orders for ${dateStr}. Total unique orders processed: ${seenOrderIds.size}, Orders counted: ${yesterdaySales.orderCount}`);
+    console.log(dailySalesMap[dateStr]);
+    console.log(`✅ Completed fetching orders for ${dateStr}. Total unique orders processed: ${seenOrderIds.size}, Orders counted: ${dailySalesMap[dateStr].orderCount}`);
 
 
-    // Return array for compatibility
-    // Total sales calculation: totalPrice - refundAmount (as per MonthlyReportGraphQL.js)
+    const day = dailySalesMap[dateStr];
+
+    // Total sales: totalPrice - refundAmount, the same expression the monthly
+    // report uses, now fed by the same accumulator.
     return [{
-      grossSales: yesterdaySales.grossSales,
-      totalSales: yesterdaySales.totalPrice - yesterdaySales.refundAmount,
-      refundAmount: yesterdaySales.refundAmount,
-      orderCount: yesterdaySales.orderCount,
-      codOrderCount: yesterdaySales.codOrderCount,
-      prepaidOrderCount: yesterdaySales.prepaidOrderCount,
-      date: yesterdaySales.date,
+      grossSales: day.grossSales,
+      totalSales: day.totalPrice - day.refundAmount,
+      refundAmount: day.refundAmount,
+      orderCount: day.orderCount,
+      cancelledOrderCount: day.cancelledOrderCount,
+      codOrderCount: day.codOrderCount,
+      prepaidOrderCount: day.prepaidOrderCount,
+      orders: day.orders,
+      date: day.date,
     }];
   } catch (error) {
     console.error('Error in fetchTotalSales:', error);
@@ -322,7 +234,17 @@ export const fetchTotalSales = async (brandId) => {
   }
 };
 
-export const fetchFBAdReport = async (brandId) => {
+/**
+ * Yesterday's Meta figures. Campaign level rather than account level, so the
+ * same call yields both the all-campaign total and the Sales-objective subset
+ * the dashboard's "Meta: Sales campaigns only" toggle reads. Account-level
+ * insights carry no campaign_id, which is why that toggle used to read zero
+ * for every day this job wrote.
+ *
+ * @param {string} dateStr Optional YYYY-MM-DD. Pass the store-timezone date the
+ *   Shopify side used, so both halves of the row describe the same day.
+ */
+export const fetchFBAdReport = async (brandId, dateStr) => {
   try {
     const brand = await Brand.findById(brandId).lean();
     if (!brand) {
@@ -349,68 +271,111 @@ export const fetchFBAdReport = async (brandId) => {
       };
     }
 
-    //Set start and end date to yesterday
-    const startDate = moment().subtract(1, 'days').startOf('day').format('YYYY-MM-DD');
-    const endDate = moment().subtract(1, 'days').endOf('day').format('YYYY-MM-DD');
+    const day = dateStr || moment().subtract(1, 'days').format('YYYY-MM-DD');
 
+    // Objective -> is this a "Sales" campaign, as Ads Manager's Objective
+    // filter means it. Resolved from the campaign nodes directly, once per id.
+    const campaignObjectiveCache = new Map();
 
-    //Prepare batch requests
-    const batchRequests = adAccountIds.map((accountId) => ({
-      method: 'GET',
-      relative_url: `${accountId}/insights?fields=spend,action_values&time_range={'since':'${startDate}','until':'${endDate}'}`,
-    }));
+    const resolveCampaignObjectives = async (campaignIds) => {
+      const unknown = [...new Set(campaignIds)].filter(id => id && !campaignObjectiveCache.has(id));
+      if (unknown.length === 0) return;
 
-    const response = await axios.post(
-      `https://graph.facebook.com/v22.0/`,
-      { batch: batchRequests },
-      {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        params: {
-          access_token: accessToken,
-        },
+      for (let i = 0; i < unknown.length; i += 50) {
+        const slice = unknown.slice(i, i + 50);
+        try {
+          const { data } = await axios.get('https://graph.facebook.com/v22.0/', {
+            params: { ids: slice.join(','), fields: 'objective', access_token: accessToken }
+          });
+          for (const id of slice) {
+            campaignObjectiveCache.set(id, data?.[id]?.objective ?? null);
+          }
+        } catch (error) {
+          // A failed lookup must not fail the night's run. Unresolved ids are
+          // left out of the sales subset rather than guessed into it; the
+          // all-campaign totals are unaffected.
+          console.warn(`Could not resolve objectives for ${slice.length} campaigns:`, error.response?.data?.error?.message || error.message);
+          for (const id of slice) {
+            if (!campaignObjectiveCache.has(id)) campaignObjectiveCache.set(id, null);
+          }
+        }
       }
-    );
+    };
 
+    // Meta caps a batch at 50 requests.
+    const results = [];
+    let unresolvedCampaignSpend = 0;
 
-    const results = response.data.map((res, index) => {
-      const accountId = adAccountIds[index];
+    for (let offset = 0; offset < adAccountIds.length; offset += 50) {
+      const slice = adAccountIds.slice(offset, offset + 50);
+      const batchRequests = slice.map((accountId) => ({
+        method: 'GET',
+        relative_url: `${accountId}/insights?level=campaign&fields=campaign_id,spend,action_values&time_range={"since":"${day}","until":"${day}"}&limit=500`,
+      }));
 
-      if (res.code === 200) {
+      const response = await axios.post(
+        `https://graph.facebook.com/v22.0/`,
+        { batch: batchRequests },
+        {
+          headers: { 'Content-Type': 'application/json' },
+          params: { access_token: accessToken },
+        }
+      );
+
+      const parsed = response.data.map((res, index) => {
+        const accountId = slice[index];
+        if (res.code !== 200) {
+          console.error(`Error for account ${accountId} on ${day}:`, res.body);
+          return { accountId, rows: [] };
+        }
         try {
           const result = JSON.parse(res.body);
-          if (result.data && result.data.length > 0) {
-            const insight = result.data[0]; // Get the first entry of insights
-            const formattedResult = {
-              adAccountId: accountId,
-              spend: insight.spend || '0',
-              revenue: insight.action_values?.find((action) => action.action_type === 'purchase')?.value || '0',
-            };
-            return formattedResult;
-          }
+          return { accountId, rows: Array.isArray(result.data) ? result.data : [] };
         } catch (parseError) {
           console.error(`Error parsing response for account ${accountId}:`, parseError.message);
+          return { accountId, rows: [] };
         }
-        // If no data or parse error, return default values
-        return {
+      });
+
+      await resolveCampaignObjectives(parsed.flatMap(entry => entry.rows.map(row => row.campaign_id)));
+
+      for (const { accountId, rows } of parsed) {
+        let spend = 0, revenue = 0, salesSpend = 0, salesRevenue = 0;
+
+        for (const row of rows) {
+          const rowSpend = Number.parseFloat(row.spend) || 0;
+          const rowRevenue = Number.parseFloat(
+            row.action_values?.find(action => action.action_type === 'purchase')?.value
+          ) || 0;
+
+          spend += rowSpend;
+          revenue += rowRevenue;
+
+          const objective = campaignObjectiveCache.get(row.campaign_id);
+          if (objective === null || objective === undefined) {
+            unresolvedCampaignSpend += rowSpend;
+          } else if (SALES_CAMPAIGN_OBJECTIVES.has(objective)) {
+            salesSpend += rowSpend;
+            salesRevenue += rowRevenue;
+          }
+        }
+
+        results.push({
           adAccountId: accountId,
-          spend: '0',
-          revenue: '0',
-        };
-      } else {
-        return {
-          adAccountId: accountId,
-          spend: '0',
-          revenue: '0',
-        };
+          date: day,
+          spend: spend.toFixed(2),
+          revenue: revenue.toFixed(2),
+          salesSpend: salesSpend.toFixed(2),
+          salesRevenue: salesRevenue.toFixed(2),
+        });
       }
-    }).filter(result => result !== undefined && result !== null); // Filter out any undefined/null results
-    const finalResponse = {
-      success: true,
-      data: results
-    };
-    return finalResponse;
+    }
+
+    if (unresolvedCampaignSpend > 0) {
+      console.warn(`${unresolvedCampaignSpend.toFixed(2)} of spend on ${day} is from campaigns whose objective could not be resolved; left out of the sales-campaign totals.`);
+    }
+
+    return { success: true, data: results };
 
   } catch (error) {
     console.error('Error fetching Facebook Ad Account data:', error);
@@ -428,7 +393,11 @@ const client = new GoogleAdsApi({
   client_secret: process.env.GOOGLE_CLIENT_SECRET,
   developer_token: process.env.GOOGLE_AD_DEVELOPER_TOKEN,
 });
-export const getGoogleAdData = async (brandId) => {
+/**
+ * @param {string} dateStr Optional YYYY-MM-DD, so Google covers the same
+ *   store-timezone day as the Shopify and Meta halves of the row.
+ */
+export const getGoogleAdData = async (brandId, dateStr) => {
   try {
     const brand = await Brand.findById(brandId).lean();
 
@@ -459,8 +428,8 @@ export const getGoogleAdData = async (brandId) => {
 
 
 
-    const startDate = moment().subtract(1, 'days').startOf('day').format('YYYY-MM-DD');
-    const endDate = moment().subtract(1, 'days').endOf('day').format('YYYY-MM-DD');
+    const startDate = dateStr || moment().subtract(1, 'days').startOf('day').format('YYYY-MM-DD');
+    const endDate = dateStr || moment().subtract(1, 'days').endOf('day').format('YYYY-MM-DD');
 
     let totalSpendAll = 0;
     let totalConversionsValueAll = 0;
@@ -599,10 +568,30 @@ export const getGoogleAdData = async (brandId) => {
 
 export const addReportData = async (brandId) => {
   try {
-    const fbDataResult = await fetchFBAdReport(brandId);
+    // Shopify first: it resolves "yesterday" in the STORE's timezone, and that
+    // date then drives the ad-platform calls and the row's own date. Previously
+    // each half worked out yesterday for itself from the server clock, so a
+    // store ahead of or behind the server could have its sales filed against a
+    // different day from its spend.
+    const salesData = await fetchTotalSales(brandId);
+
+    if (!salesData || salesData.length === 0) {
+      throw new Error('No sales data returned from fetchTotalSales');
+    }
+
+    const {
+      totalSales,
+      refundAmount,
+      orders = [],
+      codOrderCount = 0,
+      prepaidOrderCount = 0,
+      date: dateStr,
+    } = salesData[0];
+
+    const fbDataResult = await fetchFBAdReport(brandId, dateStr);
     const fbData = fbDataResult.data ? fbDataResult.data : [];
 
-    const googleDataResult = await getGoogleAdData(brandId);
+    const googleDataResult = await getGoogleAdData(brandId, dateStr);
     const googleData = googleDataResult.data && typeof googleDataResult.data === 'object' && !Array.isArray(googleDataResult.data)
       ? googleDataResult.data
       : { googleSpend: '0', googleRoas: '0', googleSales: '0' };
@@ -610,28 +599,17 @@ export const addReportData = async (brandId) => {
     // Initialize totals
     let totalMetaSpend = 0;
     let totalMetaRevenue = 0;
+    let totalMetaSalesSpend = 0;
+    let totalMetaSalesRevenue = 0;
 
-    if (fbData.length > 0) {
-      fbData.forEach(account => {
-        if (account && typeof account === 'object') {
-          totalMetaSpend += parseFloat(account.spend) || 0;
-          totalMetaRevenue += parseFloat(account.revenue) || 0;
-        }
-      });
-    } else {
-      totalMetaSpend = 0;
-      totalMetaRevenue = 0;
-    }
-
-    // Fetch Shopify sales data
-    const salesData = await fetchTotalSales(brandId);
-
-    if (!salesData || salesData.length === 0) {
-      throw new Error('No sales data returned from fetchTotalSales');
-    }
-
-    // Destructure the sales data - using direct array access since we expect one day of data
-    const { totalSales, refundAmount, codOrderCount = 0, prepaidOrderCount = 0 } = salesData[0];
+    fbData.forEach(account => {
+      if (account && typeof account === 'object') {
+        totalMetaSpend += parseFloat(account.spend) || 0;
+        totalMetaRevenue += parseFloat(account.revenue) || 0;
+        totalMetaSalesSpend += parseFloat(account.salesSpend) || 0;
+        totalMetaSalesRevenue += parseFloat(account.salesRevenue) || 0;
+      }
+    });
 
     // Calculate metrics
     const metaSpend = parseFloat(totalMetaSpend.toFixed(2));
@@ -644,28 +622,38 @@ export const addReportData = async (brandId) => {
     const adSales = metaRevenue + googleSales; // Total sales from ads
     const grossROI = totalSpend > 0 ? adSales / totalSpend : 0;
 
-
-
-    const metricsEntry = new AdMetrics({
+    const entry = {
       brandId,
-      date: moment().subtract(1, "days").toDate(),
+      // UTC midnight, as the monthly path stores it. This used to be
+      // moment().subtract(1, 'days').toDate(), a timestamp with a time of day,
+      // which never matched the unique index on { brandId, date } against a
+      // monthly re-run of the same date — so the day ended up stored twice.
+      date: new Date(dateStr),
       metaSpend,
       metaRevenue,
+      metaSalesSpend: parseFloat(totalMetaSalesSpend.toFixed(2)),
+      metaSalesRevenue: parseFloat(totalMetaSalesRevenue.toFixed(2)),
       googleSpend,
       googleROAS,
       googleSales,
       totalSales,
       refundAmount,
+      orders: Array.isArray(orders) ? orders : [],
       codOrderCount: Number.parseInt(codOrderCount, 10) || 0,
       prepaidOrderCount: Number.parseInt(prepaidOrderCount, 10) || 0,
       totalSpend: totalSpend.toFixed(2),
       grossROI: grossROI.toFixed(2),
-    });
+    };
 
-    // Save the document
-    await metricsEntry.save();
+    // Upsert rather than insert: a re-run of the night's job now corrects the
+    // day in place instead of failing on the unique index.
+    const metricsEntry = await AdMetrics.findOneAndUpdate(
+      { brandId, date: entry.date },
+      { $set: entry },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
 
-    console.log('Metrics entry saved:', metricsEntry);
+    console.log(`Metrics entry saved for ${dateStr}: ${entry.orders.length} orders recorded`);
 
     return {
       success: true,

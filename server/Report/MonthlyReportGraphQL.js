@@ -653,7 +653,7 @@ export function extractRiskLevel(tags) {
   return null;
 }
 
-async function processOrderForDay(order, acc, storeTimezone, brandId) {
+export async function processOrderForDay(order, acc, storeTimezone, brandId) {
   const orderDate = moment.tz(order.created_at, storeTimezone).format('YYYY-MM-DD');
   
   // Only process orders that are in the target date range

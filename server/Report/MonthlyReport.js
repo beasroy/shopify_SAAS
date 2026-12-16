@@ -29,15 +29,8 @@ const publishNotification = (channel, data) => {
 const getMetaInsightsEarliestDate = () =>
     moment().subtract(37, 'months').add(1, 'day').startOf('day');
 
-// Objectives that Ads Manager's "Sales" filter covers. OUTCOME_SALES is the
-// current ODAX value; CONVERSIONS and PRODUCT_CATALOG_SALES are the pre-ODAX
-// ones that older campaigns still carry, and all three remain in the API's
-// objective enum.
-export const SALES_CAMPAIGN_OBJECTIVES = new Set([
-    'OUTCOME_SALES',
-    'CONVERSIONS',
-    'PRODUCT_CATALOG_SALES',
-]);
+export { SALES_CAMPAIGN_OBJECTIVES } from './metaObjectives.js';
+import { SALES_CAMPAIGN_OBJECTIVES } from './metaObjectives.js';
 
 export const monthlyFetchFBAdReport = async (brandId, startDate, endDate) => {
     try {

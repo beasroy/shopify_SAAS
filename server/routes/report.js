@@ -10,8 +10,38 @@ import { metricsQueue } from '../config/redis.js';
 import { connection as redisConnection } from '../config/redis.js';
 import crypto from 'crypto';
 import { getValidShopifyToken } from '../utils/shopifyTokens.js';
+import { calculateMetricsForSingleBrand } from '../Report/MonthlyReport.js';
 
 const router = express.Router();
+
+// Kick off historical metrics for one brand.
+// Body: { brandId, userId }
+// Returns immediately — the job can take a long time.
+router.post('/calculate-metrics', verifyAuth, async (req, res) => {
+    const { brandId, userId } = req.body || {};
+
+    if (!brandId || !userId) {
+        return res.status(400).json({
+            success: false,
+            message: 'brandId and userId are required',
+        });
+    }
+
+    calculateMetricsForSingleBrand(brandId, userId)
+        .then((result) => {
+            console.log(`calculateMetricsForSingleBrand finished for ${brandId}:`, result);
+        })
+        .catch((error) => {
+            console.error(`calculateMetricsForSingleBrand failed for ${brandId}:`, error);
+        });
+
+    return res.status(202).json({
+        success: true,
+        message: 'Metrics calculation started',
+        brandId,
+        userId,
+    });
+});
 
 router.get('/:brandId/orders/range', verifyAuth, getOrderBreakdownRange);
 router.get('/:brandId/orders', verifyAuth, getDailyOrderBreakdown);

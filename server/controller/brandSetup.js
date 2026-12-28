@@ -31,6 +31,13 @@ export const invalidateAccountCache = (brandId, platform) => {
   return deleted;
 };
 
+// `?refresh=true` on an account-list endpoint skips the cached list. The cache
+// holds a brand's accounts for 7 days, so without an escape hatch a token that
+// has expired at the provider keeps being answered from cache and the UI never
+// reaches the reconnect prompt.
+const isForceRefresh = (req) =>
+  ["true", "1", "yes"].includes(String(req.query?.refresh ?? "").toLowerCase());
+
 const createGoogleAdsClient = (refreshToken) => {
   return new GoogleAdsApi({
     client_id: process.env.GOOGLE_CLIENT_ID,
@@ -61,7 +68,7 @@ export const getGoogleAdAccounts = async (req, res) => {
     const cacheKey = `google_ads_accounts_${brandId}`;
 
     // Check cache
-    const cachedAdAccounts = cache.get(cacheKey);
+    const cachedAdAccounts = isForceRefresh(req) ? undefined : cache.get(cacheKey);
     if (cachedAdAccounts) {
       console.log("Retrieved cached ad accounts data:", cachedAdAccounts);
       return res
@@ -192,7 +199,7 @@ export const getGa4PropertyIds = async (req, res) => {
 
     const cacheKey = `ga4_properties_${brandId}`;
 
-    const cachedProperties = cache.get(cacheKey);
+    const cachedProperties = isForceRefresh(req) ? undefined : cache.get(cacheKey);
     if (cachedProperties) {
       console.log("Returning cached data");
       return res
@@ -272,7 +279,9 @@ export const getFbAdAccountIds = async (req, res) => {
 
     const cacheKey = `fb_ad_accounts_${brandId}`;
 
-    const cachedFbAdAccounts = cache.get(cacheKey);
+    const cachedFbAdAccounts = isForceRefresh(req)
+      ? undefined
+      : cache.get(cacheKey);
     if (cachedFbAdAccounts) {
       return res
         .status(200)
@@ -384,6 +393,9 @@ export const getFbAdAccountIds = async (req, res) => {
     if (error.response?.data?.error) {
       const fbError = error.response.data.error;
       if (fbError.code === 190) {
+        // The cached list was built with a token Meta no longer accepts, so
+        // drop it: the next request must reach Meta and surface this error.
+        invalidateAccountCache(req.params.brandId, "facebook");
         return res.status(401).json({
           message:
             "Your Facebook authorization has expired. Please reconnect your account.",
@@ -477,7 +489,7 @@ export const getIgAccountIds = async (req, res) => {
 
     const cacheKey = `ig_accounts_${brandId}`;
 
-    const cachedIgAccounts = cache.get(cacheKey);
+    const cachedIgAccounts = isForceRefresh(req) ? undefined : cache.get(cacheKey);
     if (cachedIgAccounts) {
       return res
         .status(200)
@@ -535,6 +547,7 @@ export const getIgAccountIds = async (req, res) => {
     if (error.response?.data?.error) {
       const igError = error.response.data.error;
       if (igError.code === 190) {
+        invalidateAccountCache(req.params.brandId, "instagram");
         return res.status(401).json({
           message:
             "Your Instagram authorization has expired. Please reconnect your account.",

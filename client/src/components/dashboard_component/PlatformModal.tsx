@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import axios, { AxiosError } from 'axios';
-import { Search, Check, Instagram } from 'lucide-react';
+import { Search, Check, Instagram, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -53,6 +53,9 @@ export default function PlatformModal({
   const [loading, setLoading] = useState(false);
   const [connectedAccounts, setConnectedAccounts] = useState<string[]>([]);
   const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
+  // Bumped by the refresh control. The server caches a brand's account list for
+  // 7 days, so a re-fetch has to ask for `refresh=true` to reach the provider.
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   // Shopify (single store) connection state
   const [shopifyStoreName, setShopifyStoreName] = useState('');
@@ -181,6 +184,10 @@ export default function PlatformModal({
   }, [open, platform, brandId, baseURL, brands, dispatch, onSuccess, onOpenChange]);
 
   useEffect(() => {
+    if (!open) setRefreshNonce(0);
+  }, [open]);
+
+  useEffect(() => {
     const fetchAccounts = async () => {
       if (!open) return;
 
@@ -191,6 +198,7 @@ export default function PlatformModal({
       }
 
       setLoading(true);
+      setErrorMsg(null);
       try {
         let endpoint = '';
         let accountsSetter: any = null;
@@ -220,7 +228,12 @@ export default function PlatformModal({
         }
         const response = await axios.get(
           `${baseURL}${endpoint}`,
-          { withCredentials: true }
+          {
+            withCredentials: true,
+            // Skip the server-side account cache when the user explicitly asks
+            // for a refresh, so an expired token surfaces instead of a stale list.
+            params: refreshNonce > 0 ? { refresh: 'true' } : undefined,
+          }
         );
 
         if (response.status === 200) {
@@ -243,7 +256,7 @@ export default function PlatformModal({
     };
 
     fetchAccounts();
-  }, [platform, brandId, open]);
+  }, [platform, brandId, open, refreshNonce]);
 
   const handleError = (error: unknown, setShowLoginButton: (value: boolean) => void) => {
     const axiosError = error as AxiosError;
@@ -649,15 +662,27 @@ export default function PlatformModal({
             </div>
           ) : (
             <>
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
-                <Input
-                  type="text"
-                  placeholder="Search accounts..."
-                  className="pl-10"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
+                  <Input
+                    type="text"
+                    placeholder="Search accounts..."
+                    className="pl-10"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                  />
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  title="Refresh the list from the provider (ignores the cached accounts)"
+                  onClick={() => setRefreshNonce((n) => n + 1)}
+                  className="flex items-center gap-2 border-gray-300 text-gray-700 hover:bg-gray-50"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Refresh
+                </Button>
               </div>
               
               {/* Selected accounts section - sticky at top */}

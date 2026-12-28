@@ -6,6 +6,7 @@ import axios from "axios";
 import { OAuth2Client } from "google-auth-library";
 import { GoogleAdsApi } from "google-ads-api";
 import { ApiError } from "../utils/ApiError.js";
+import { invalidateAccountCache } from "./brandSetup.js";
 
 config();
 
@@ -871,6 +872,13 @@ export async function getMetaSummary(req, res, next) {
     });
   } catch (error) {
     const normalizedError = normalizeMetaSummaryError(error);
+
+    if (normalizedError.code === "META_RECONNECT_REQUIRED") {
+      // Meta has stopped accepting this brand's token. The ad account list is
+      // cached for 7 days, so drop it here: otherwise the connect modal keeps
+      // answering from cache and never shows the reconnect prompt.
+      invalidateAccountCache(req.params.brandId, "facebook");
+    }
 
     console.error(`[Meta API Error]`, {
       status: normalizedError.status,
